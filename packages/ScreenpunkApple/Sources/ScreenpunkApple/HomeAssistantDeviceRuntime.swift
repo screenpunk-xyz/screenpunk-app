@@ -3,7 +3,8 @@ import ScreenpunkCore
 
 /// One atomic Keychain record binds permissions and credentials to their paired owner.
 public final class HomeAssistantDeviceVault: @unchecked Sendable {
-    private let lock = NSLock()
+    private static let sharedLock = NSLock()
+    private var lock: NSLock { Self.sharedLock }
     private let store: any CredentialStore
     private let account = "provisioning-v1"
     private let setsAccount = "screen-set-grants-v1"
@@ -11,11 +12,13 @@ public final class HomeAssistantDeviceVault: @unchecked Sendable {
     public init(store: any CredentialStore = KeychainCredentialStore(service: "xyz.screenpunk.device.home-assistant")) {
         self.store = store
     }
-    public struct SharedCredentialStatus: Sendable {
+    public struct SharedCredentialStatus: Sendable, Equatable {
+        public var generation: UUID?
         public var origin: String
         public var allowInsecureHTTP: Bool
     }
     private struct SharedAccount: Codable {
+        var generation: UUID?
         var origin: String
         var token: String
         var allowInsecureHTTP: Bool
@@ -41,7 +44,7 @@ public final class HomeAssistantDeviceVault: @unchecked Sendable {
     public func credentialStatus(owner: String) -> SharedCredentialStatus? {
         lock.lock(); defer { lock.unlock() }
         guard let value = try? sharedAccounts()[owner] else { return nil }
-        return .init(origin: value.origin, allowInsecureHTTP: value.allowInsecureHTTP)
+        return .init(generation: value.generation, origin: value.origin, allowInsecureHTTP: value.allowInsecureHTTP)
     }
     public func saveCredential(owner: String, origin: String, token: String, allowInsecureHTTP: Bool = false) throws {
         guard !owner.isEmpty else { throw ConnectionFailure.validationFailed }
@@ -54,11 +57,12 @@ public final class HomeAssistantDeviceVault: @unchecked Sendable {
         }
         try HomeAssistantProvisioning(dashboardId: "validation", connectionId: "home", provisioningId: "validation", revision: "validation", origin: origin, allowInsecureHTTP: allowInsecureHTTP, token: token).validate()
         var screens = values[owner]?.origin == origin && values[owner]?.allowInsecureHTTP == allowInsecureHTTP ? values[owner]?.screens ?? [:] : [:]
+        screens = screens.filter { $0.value.configuration.readEntities == nil }
         for key in Array(screens.keys) {
             screens[key]?.configuration.token = token
             screens[key]?.generation = UUID()
         }
-        values[owner] = SharedAccount(origin: origin, token: token, allowInsecureHTTP: allowInsecureHTTP, screens: screens)
+        values[owner] = SharedAccount(generation: UUID(), origin: origin, token: token, allowInsecureHTTP: allowInsecureHTTP, screens: screens)
         try saveShared(values)
     }
     public func revokeCredential(owner: String) throws {
@@ -76,11 +80,19 @@ public final class HomeAssistantDeviceVault: @unchecked Sendable {
         for key in Array(sets.keys) { sets[key]?.removeAll { $0.owner == owner } }
         try store.put(JSONEncoder().encode(sets), for: publicAccount)
     }
-    public func approve(manifest: DashboardManifest, owner: String) throws {
+    public func approve(manifest: DashboardManifest, owner: String, remoteCredential: SharedCredentialStatus? = nil) throws {
         lock.lock(); defer { lock.unlock() }
         var values = try sharedAccounts()
         guard var value = values[owner], let declaration = manifest.connections.first(where: { $0.alias == "home" }) else { throw ConnectionFailure.permissionRequired }
         var config = HomeAssistantProvisioning(schemaVersion: 3, dashboardId: manifest.dashboardId, connectionId: "home", provisioningId: UUID().uuidString, revision: manifest.revision, origin: value.origin, allowInsecureHTTP: value.allowInsecureHTTP, token: value.token)
+        if let expected = remoteCredential {
+            guard manifest.dashboardId.hasPrefix("remote-approval/"), value.generation == expected.generation,
+                  value.origin == expected.origin, value.allowInsecureHTTP == expected.allowInsecureHTTP else { throw ConnectionFailure.permissionRequired }
+            config.readEntities = declaration.readEntities ?? []
+        } else {
+            guard !manifest.dashboardId.hasPrefix("remote-approval/") else { throw ConnectionFailure.permissionRequired }
+            config.readEntities = declaration.readEntities
+        }
         config.serviceCalls = declaration.serviceCalls ?? []; config.cameraEntities = declaration.cameraEntities ?? []
         try config.validate()
         value.screens[manifest.dashboardId] = Record(owner: owner, configuration: config, generation: UUID())
@@ -102,13 +114,16 @@ public final class HomeAssistantDeviceVault: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var values = try sharedAccounts()
         guard var value = values[owner], var record = value.screens[manifest.dashboardId] else { return false }
+        if manifest.dashboardId.hasPrefix("remote-approval/") {
+            return record.configuration.revision == manifest.revision
+        }
         let declaration = manifest.connections.first { $0.alias == "home" }
         let requestedServices = declaration?.serviceCalls ?? []
         let requestedCameras = declaration?.cameraEntities ?? []
         try HomeAssistantServiceGrant.validate(requestedServices)
         try CameraSource.validateEntities(requestedCameras)
         let approvedServices = record.configuration.serviceCalls ?? []
-        let unchanged = declaration != nil && record.configuration.schemaVersion >= 2 &&
+        let unchanged = declaration?.readEntities == record.configuration.readEntities && declaration != nil && record.configuration.schemaVersion >= 2 &&
             requestedServices.allSatisfy { requested in
                 approvedServices.contains { approved in
                     approved.domain == requested.domain && approved.service == requested.service &&
@@ -487,7 +502,7 @@ public actor HomeAssistantDeviceRuntime: CameraStreamResolver {
                           let data = event["data"] as? [String: Any] {
                     // Server user permissions remain authoritative, matching HTTP.
                     // Reject a malformed envelope that disagrees about its subject.
-                    guard let entity = data["entity_id"] as? String,
+                    guard let entity = data["entity_id"] as? String, config.permitsState(entity),
                           ["new_state", "old_state"].allSatisfy({ key in
                               guard let state = data[key] as? [String: Any] else { return data[key] is NSNull }
                               return state["entity_id"] as? String == entity

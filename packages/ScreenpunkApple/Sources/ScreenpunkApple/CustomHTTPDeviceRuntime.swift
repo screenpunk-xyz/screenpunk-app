@@ -260,9 +260,20 @@ public final class CustomHTTPDeviceVault: @unchecked Sendable {
                  certificatePin: certificatePin, registration: (registrationID, now, approveScreenRead, approvalScreenID))
     }
 
+    public func approveNewReadConnection(owner: String, screenID: String, alias: String,
+                                         declaration: CustomHTTPDeclaration, fields: [String:String]) throws {
+        guard !screenID.isEmpty, declaration.auth == nil, declaration.operations.allSatisfy({ $0.method == "GET" }) else {
+            throw ConnectionFailure.permissionRequired
+        }
+        try declaration.validate(alias: alias)
+        try save(owner: owner, declaration: declaration, fields: fields, secret: nil, allowInsecureHTTP: false,
+                 certificatePin: nil, registration: nil, approvedSetup: (screenID,alias))
+    }
+
     private func save(owner: String, declaration: CustomHTTPDeclaration, fields: [String: String],
                       secret: String?, allowInsecureHTTP: Bool, certificatePin: ReviewedCertificatePin?,
-                      registration: (id: String, now: Int64, approveScreenRead: Bool, approvalScreenID: String?)?) throws {
+                      registration: (id: String, now: Int64, approveScreenRead: Bool, approvalScreenID: String?)?,
+                      approvedSetup: (screenID: String, alias: String)? = nil) throws {
         guard !owner.isEmpty else { throw ConnectionFailure.permissionRequired }
         try declaration.validate(alias: "customConnection")
         let visible = declaration.fields.filter { $0.type != "secret" }
@@ -284,6 +295,7 @@ public final class CustomHTTPDeviceVault: @unchecked Sendable {
         var accounts = try load()
         var account = accounts[owner] ?? Account()
         let previous = account.services[declaration.id]
+        if approvedSetup != nil && previous != nil { throw ConnectionFailure.permissionRequired }
         var token = secret
         var tokenDeclarationDigest: String?
         var credentialRegistrationID: String?
@@ -338,6 +350,14 @@ public final class CustomHTTPDeviceVault: @unchecked Sendable {
                                                  secretDeclarationDigest: tokenDeclarationDigest, credentialRegistrationID: credentialRegistrationID,
                                                  origin: origin,
                                                  allowInsecureHTTP: allowsHTTP, generation: generation)
+        if let approvedSetup {
+            let digest = try Self.digest(declaration)
+            guard account.denials?[approvedSetup.screenID]?[approvedSetup.alias] != digest + "/unconfigured" else {
+                throw ConnectionFailure.permissionRequired
+            }
+            try Self.recordApproval(screenID: approvedSetup.screenID, alias: approvedSetup.alias, serviceID: declaration.id,
+                                    declarationDigest: digest, generation: generation, in: &account)
+        }
         if let reviewedRead {
             let approvalScreenID = registration?.approvalScreenID ?? reviewedRead.screenID
             guard !approvalScreenID.isEmpty else { throw ConnectionFailure.permissionRequired }

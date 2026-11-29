@@ -56,6 +56,7 @@ public struct ManifestConnection: Codable, Sendable, Equatable {
     public var required: Bool
     public var operations: [ManifestOperation]?
     public var serviceCalls: [HomeAssistantServiceGrant]?
+    public var readEntities: [String]?
     public var cameraEntities: [String]?
     public var publicHTTP: PublicReadDeclaration?
     public var customHTTP: CustomHTTPDeclaration?
@@ -69,13 +70,14 @@ public struct ManifestConnection: Codable, Sendable, Equatable {
         self.customHTTP = customHTTP
     }
 
-    private enum CodingKeys: String, CodingKey { case alias, required, operations, serviceCalls, cameraEntities, publicHTTP, customHTTP }
+    private enum CodingKeys: String, CodingKey { case alias, required, operations, serviceCalls, readEntities, cameraEntities, publicHTTP, customHTTP }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         alias = try values.decode(String.self, forKey: .alias)
         required = try values.decode(Bool.self, forKey: .required)
         operations = try values.decodeIfPresent([ManifestOperation].self, forKey: .operations)
         serviceCalls = try values.decodeIfPresent([HomeAssistantServiceGrant].self, forKey: .serviceCalls)
+        readEntities = try values.decodeIfPresent([String].self, forKey: .readEntities)
         cameraEntities = try values.decodeIfPresent([String].self, forKey: .cameraEntities)
         publicHTTP = try values.decodeIfPresent(PublicReadDeclaration.self, forKey: .publicHTTP)
         if values.contains(.customHTTP) {

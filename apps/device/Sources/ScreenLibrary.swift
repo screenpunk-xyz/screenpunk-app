@@ -33,7 +33,7 @@ import ScreenpunkCore
 
     struct Saved: Codable, Identifiable {
         let id: String; let revision: String; let artifact: ScreenArtifact
-        var remotePublicData: Bool? = nil
+        var installedByRemoteUpdate: Bool? = nil
         var catalogPackageSchema: Int? = nil
         var catalogAssetPaths: [String]? = nil
         var displayNameOverride: String? = nil
@@ -1427,6 +1427,10 @@ import ScreenpunkCore
         guard let content, let manifest = try? JSONDecoder().decode(DashboardManifest.self, from: Data(content.utf8)),
               manifest.screenData == nil, manifest.eventRules?.isEmpty != false, manifest.deviceBehavior == nil else { return false }
         return manifest.connections.allSatisfy { connection in
+            if connection.alias == "home" {
+                return connection.customHTTP == nil && connection.publicHTTP == nil &&
+                    (connection.readEntities?.isEmpty == false || connection.serviceCalls?.isEmpty == false || connection.cameraEntities?.isEmpty == false)
+            }
             if connection.publicHTTP != nil { return true }
             guard connection.customHTTP != nil,
                   connection.operations == nil, connection.serviceCalls == nil, connection.cameraEntities == nil else { return false }
@@ -1772,7 +1776,7 @@ import ScreenpunkCore
                 }
                 stagedRevision = revision
                 if let remoteApprovalRotation {
-                    saved.remotePublicData = true
+                    saved.installedByRemoteUpdate = true
                     let priorScope = customHTTPApprovalScope(screenID: saved.id)
                     let nextScope = "remote-approval/" + UUID().uuidString
                     try remoteApprovalRotation(priorScope, nextScope)

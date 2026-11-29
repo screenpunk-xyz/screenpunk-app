@@ -63,7 +63,7 @@ final class ScreenLibraryAuthoringTests: XCTestCase {
         XCTAssertEqual(receipt.status, "applied", String(describing: receipt))
         let reopened = try ScreenLibrary(accountID: "fixture-account", rootDirectory: root)
         let installed = try XCTUnwrap(reopened.state.screens.first { $0.id == snapshot.context.screenID })
-        XCTAssertEqual(installed.remotePublicData, true)
+        XCTAssertEqual(installed.installedByRemoteUpdate, true)
         XCTAssertTrue(reopened.supportsRemoteAuthoringEdit(installed))
     }
 

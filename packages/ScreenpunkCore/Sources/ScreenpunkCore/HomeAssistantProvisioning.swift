@@ -11,6 +11,7 @@ public struct HomeAssistantProvisioning: Codable, Sendable, Equatable {
     public var allowInsecureHTTP: Bool
     public var permissionMode: String
     public var serviceCalls: [HomeAssistantServiceGrant]?
+    public var readEntities: [String]?
     public var cameraEntities: [String]?
     public var token: String
 
@@ -36,6 +37,7 @@ public struct HomeAssistantProvisioning: Codable, Sendable, Equatable {
         }
         guard schemaVersion >= 2 || serviceCalls == nil else { throw ConnectionFailure.validationFailed }
         guard schemaVersion == 3 || cameraEntities == nil else { throw ConnectionFailure.validationFailed }
+        if let readEntities { try Self.validateReadEntities(readEntities) }
         try CameraSource.validateEntities(cameraEntities ?? [])
         try HomeAssistantServiceGrant.validate(serviceCalls ?? [])
         try ConnectionGrantValidator.validate(connectionGrant(path: "/api/states", write: false))
@@ -123,12 +125,24 @@ public struct HomeAssistantProvisioning: Codable, Sendable, Equatable {
         return copy
     }
 
+    public static func validateReadEntities(_ entities: [String]) throws {
+        guard entities.count <= 128, Set(entities).count == entities.count,
+              entities.allSatisfy(HomeAssistantServiceGrant.entity) else { throw ConnectionFailure.validationFailed }
+    }
+
+    public func permitsState(_ entity: String) -> Bool {
+        readEntities?.contains(entity) ?? true
+    }
+
     public func filterStates(_ data: Data) throws -> Data {
         guard let states = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw ConnectionFailure.validationFailed
         }
-        // HA's authenticated response is authoritative; never freeze a discovery snapshot as a grant.
-        return try JSONSerialization.data(withJSONObject: states)
+        let visible = readEntities == nil ? states : states.filter { row in
+            guard let entity = row["entity_id"] as? String else { return false }
+            return permitsState(entity)
+        }
+        return try JSONSerialization.data(withJSONObject: visible)
     }
 }
 
