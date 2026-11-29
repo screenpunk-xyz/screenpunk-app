@@ -780,3 +780,23 @@ enum DeviceAccountDeletionTransaction {
         return intent
     }
 }
+
+/// Selects the runtime and its matching instructions for the saved authoring request.
+func deviceAuthoringContract(isRemoteIntent: Bool, route: AuthoringRoute, preparingV2: Bool,
+                             cloudSupportsPublicPageText: Bool, supportsScreenData: Bool,
+                             supportsCustomHTTP: Bool, supportsConnectionPrefill: Bool,
+                             supportsCredentialRegistration: Bool, supportsCustomHTTPJSONPost: Bool)
+    -> (runtime: AuthoringRuntimeV1, designGuidance: AuthoringDesignGuidanceV1) {
+    if isRemoteIntent { return (AuthoringContract.runtime, AuthoringContract.designGuidance) }
+    let supportsPublicPageText = route == .local || (preparingV2 && cloudSupportsPublicPageText)
+    return (
+        AuthoringContract.runtime(
+            supportsScreenData: supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
+            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: supportsCredentialRegistration,
+            supportsPublicPageText: supportsPublicPageText, supportsCustomHTTPJSONPost: supportsCustomHTTPJSONPost),
+        AuthoringContract.designGuidance(
+            supportsScreenData: supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
+            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: supportsCredentialRegistration,
+            supportsPublicPageText: supportsPublicPageText, supportsCustomHTTPJSONPost: supportsCustomHTTPJSONPost)
+    )
+}
