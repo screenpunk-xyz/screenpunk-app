@@ -102,7 +102,7 @@ struct DeviceRootView: View {
     @State private var swipeSettling = false
     @State private var swipeCoverOpacity = 0.0
 
-    var body: some View {
+    private var displayContent: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             screenLayer
@@ -166,6 +166,10 @@ struct DeviceRootView: View {
             if !model.settingsOpen { model.setForeground(false) }
             speech.cancel()
         }
+    }
+
+    private var displayWithSheets: some View {
+        displayContent
         .fullScreenCover(isPresented: $model.settingsOpen, onDismiss: {
             settingsCoverPresented = false
             advanceOnboarding()
@@ -236,18 +240,13 @@ struct DeviceRootView: View {
         } message: { _ in
             Text("Weather starts in Ann Arbor. Choose a U.S. location, or keep it for now. Use my location asks permission for a single lookup; it does not track you.")
         }
+    }
+
+    var body: some View {
+        displayWithSheets
         .onAppear { updatePluginSetupProgress(); advanceOnboarding() }
         .onChange(of: pluginSetupInput) { _ in updatePluginSetupProgress() }
-        .task(id: pluginSetupProgress.wakeDeadline) {
-            guard let deadline = pluginSetupProgress.wakeDeadline else { return }
-            let scope = pluginSetupProgress.scope
-            do {
-                try await Task.sleep(nanoseconds: UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000))
-            } catch { return }
-            guard !Task.isCancelled, pluginSetupProgress.scope == scope,
-                  pluginSetupProgress.wakeDeadline == deadline else { return }
-            updatePluginSetupProgress()
-        }
+        .task(id: pluginSetupProgress.wakeDeadline) { await waitForPluginSetupDeadline() }
         .onChange(of: onboardingHelpContext) { _ in advanceOnboarding() }
         .onChange(of: model.canFinishAgentSetup) { _ in advanceOnboarding() }
         .onChange(of: model.galleryIntroOwner) { _ in advanceOnboarding() }
@@ -320,6 +319,16 @@ struct DeviceRootView: View {
         } else { scope = nil }
         return .init(scope: scope, pluginConnected: model.onboardingCloudPluginConnected,
                      listenerReady: model.canFinishAgentSetup)
+    }
+
+    private func waitForPluginSetupDeadline() async {
+        guard let deadline = pluginSetupProgress.wakeDeadline else { return }
+        let scope = pluginSetupProgress.scope
+        let delay = UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000)
+        do { try await Task.sleep(nanoseconds: delay) } catch { return }
+        guard !Task.isCancelled, pluginSetupProgress.scope == scope,
+              pluginSetupProgress.wakeDeadline == deadline else { return }
+        updatePluginSetupProgress()
     }
 
     private func updatePluginSetupProgress() {
