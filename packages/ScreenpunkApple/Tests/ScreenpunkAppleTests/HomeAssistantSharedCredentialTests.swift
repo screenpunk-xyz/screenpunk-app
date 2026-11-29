@@ -8,6 +8,28 @@ final class HomeAssistantSharedCredentialTests: XCTestCase {
               target: .init(profileId: "ipad", width: 1024, height: 768, scale: 1, orientation: "landscape"),
               connections: [.init(alias: "home", required: true, serviceCalls: writes ? [.init(domain: "light", service: "turn_on", entityIds: ["light.room"])] : [])], files: [])
     }
+    func testRemoteReviewLimitsEntitiesAndNeverTransfersToAnotherRevisionOrCredential() throws {
+        let vault = HomeAssistantDeviceVault(store: MemoryCredentialStore())
+        try vault.saveCredential(owner: "user", origin: "https://ha.example", token: "fixture-token")
+        let credential = try XCTUnwrap(vault.credentialStatus(owner: "user"))
+        var screen = manifest("remote-approval/test")
+        screen.connections[0].readEntities = ["sensor.hallway"]
+        XCTAssertThrowsError(try vault.approve(manifest: screen, owner: "user"))
+        try vault.approve(manifest: screen, owner: "user", remoteCredential: credential)
+        let config = try vault.record(owner: "user", revision: "r1", dashboardID: screen.dashboardId).configuration
+        let states = Data(#"[{"entity_id":"sensor.hallway"},{"entity_id":"sensor.bedroom"}]"#.utf8)
+        let filtered = try JSONDecoder().decode([[String:String]].self, from: config.filterStates(states))
+        XCTAssertEqual(filtered, [["entity_id":"sensor.hallway"]])
+        XCTAssertFalse(config.permitsState("sensor.bedroom"))
+        XCTAssertThrowsError(try config.authorize(operation: "lightOn", parameters: ["entity_id":"light.room"]))
+        screen.revision = "r2"
+        XCTAssertFalse(vault.synchronize(manifest: screen, owner: "user"))
+        XCTAssertThrowsError(try vault.record(owner: "user", revision: "r2", dashboardID: screen.dashboardId))
+        try vault.saveCredential(owner: "user", origin: "https://ha.example", token: "replacement")
+        XCTAssertThrowsError(try vault.approve(manifest: screen, owner: "user", remoteCredential: credential))
+        XCTAssertThrowsError(try vault.record(owner: "user", revision: "r1", dashboardID: screen.dashboardId))
+    }
+
     func testMultipleScreensSameRevisionAndCodeEditsKeepApprovedScope() throws {
         let vault = HomeAssistantDeviceVault(store: MemoryCredentialStore())
         try vault.saveCredential(owner: "user", origin: "https://ha.example", token: "fixture-token")

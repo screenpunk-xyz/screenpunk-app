@@ -217,6 +217,24 @@ final class CustomHTTPDeviceRuntimeTests: XCTestCase {
         XCTAssertTrue(vault.savedServices(owner: owner).isEmpty)
     }
 
+    func testApproveProposedReadCreatesOnlyTheReviewedConnectionAndScreenGrant() throws {
+        let vault = CustomHTTPDeviceVault(store: MemoryCredentialStore())
+        let (_, base, _) = try configured()
+        let declaration = CustomHTTPDeclaration(id: "status", version: 1, label: "Status",
+            fields: [.init(id: "origin", label: "Server", type: "url")], originField: "origin",
+            operations: [.init(name: "read", path: "/status")])
+        var manifest = base
+        manifest.connections = [.init(alias: alias, required: true, customHTTP: declaration)]
+        let fields = ["origin":"https://status.example"]
+        XCTAssertFalse(vault.isApproved(owner: owner, screenID: screenID, manifest: manifest, alias: alias))
+        try vault.approveNewReadConnection(owner: owner, screenID: screenID, alias: alias, declaration: declaration, fields: fields)
+        XCTAssertTrue(vault.isApproved(owner: owner, screenID: screenID, manifest: manifest, alias: alias))
+        XCTAssertThrowsError(try vault.approveNewReadConnection(owner: owner, screenID: "another", alias: alias,
+            declaration: declaration, fields: ["origin":"https://other.example"]))
+        XCTAssertEqual(vault.status(owner: owner, declaration: declaration)?.fields, fields)
+        XCTAssertFalse(vault.isApproved(owner: owner, screenID: "another", manifest: manifest, alias: alias))
+    }
+
     func testUnconfiguredReviewDoesNotSaveResolveOrSend() async throws {
         let (_, manifest, declaration) = try configured()
         let vault = CustomHTTPDeviceVault(store: MemoryCredentialStore())

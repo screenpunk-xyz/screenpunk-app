@@ -1415,10 +1415,10 @@ import ScreenpunkLocalTransport
         guard preparingV2 || screen?.hasNativeAssets != true else { throw DeviceError.message("This screen requires an agent that supports package assets.") }
         let source = preparingV2 ? nil : screen.map { AuthoringScreen(title: $0.artifact.title, entry: $0.artifact.entry, files: $0.artifact.files.map { .init(path: $0.path, content: $0.content) }) }
         let supportsScreenData = remoteIntent == nil && (route == .local || screenDataSocketID != nil)
-        let supportsCustomHTTP = remoteIntent == nil && preparingV2 && (route == .local || cloudSupportsCustomHTTP)
+        let supportsCustomHTTP = preparingV2 && (route == .local || cloudSupportsCustomHTTP)
         let supportsCustomHTTPJSONPost = supportsCustomHTTP && (route == .local || cloudSupportsCustomHTTPJSONPost)
         let supportsConnectionPrefill = supportsCustomHTTP && route == .cloud && cloudSupportsConnectionPrefill
-        let supportsCredentialRegistration = supportsConnectionPrefill && cloudSupportsCredentialRegistration
+        let supportsCredentialRegistration = remoteIntent == nil && supportsConnectionPrefill && cloudSupportsCredentialRegistration
         let contract = deviceAuthoringContract(isRemoteIntent: remoteIntent != nil, route: route, preparingV2: preparingV2,
                                                cloudSupportsPublicPageText: cloudSupportsPublicPageText, supportsScreenData: supportsScreenData,
                                                supportsCustomHTTP: supportsCustomHTTP, supportsConnectionPrefill: supportsConnectionPrefill,
@@ -1714,6 +1714,46 @@ import ScreenpunkLocalTransport
         do { try library?.remove(id); refreshScreen() }
         catch { message = error.localizedDescription }
     }
+    struct HomeAccessReview: Identifiable {
+        let owner: String
+        let screenID: String
+        let screenName: String
+        let manifest: DashboardManifest
+        let credential: HomeAssistantDeviceVault.SharedCredentialStatus
+        var id: String { manifest.revision }
+    }
+    @Published var homeAccessReview: HomeAccessReview?
+    private var offeredHomeRevision: String?
+
+    func requestHomeAccessReview(_ saved: ScreenLibrary.Saved, manifest: DashboardManifest) {
+        let vault = HomeAssistantDeviceVault()
+        guard !accountOperationInProgress, saved.installedByRemoteUpdate == true,
+              manifest.dashboardId == customHTTPApprovalScope(saved.id),
+              manifest.revision == saved.revision, manifest.connections.contains(where: { $0.alias == "home" }),
+              let credential = vault.credentialStatus(owner: permissionOwner) else { return }
+        offeredHomeRevision = saved.revision
+        homeAccessReview = .init(owner: permissionOwner, screenID: saved.id, screenName: saved.displayName,
+                                 manifest: manifest, credential: credential)
+    }
+
+    func approveHomeAccess(_ review: HomeAccessReview, reads: Set<String>, cameras: Set<String>, services: Set<String>) throws {
+        guard !accountOperationInProgress, review.owner == permissionOwner, homeAccessReview?.id == review.id,
+              library?.state.screens.contains(where: { $0.id == review.screenID && $0.revision == review.id }) == true,
+              customHTTPApprovalScope(review.screenID) == review.manifest.dashboardId,
+              let declared = review.manifest.connections.first(where: { $0.alias == "home" }) else {
+            throw ConnectionFailure.permissionRequired
+        }
+        var approved = declared
+        approved.readEntities = (declared.readEntities ?? []).filter(reads.contains)
+        approved.cameraEntities = (declared.cameraEntities ?? []).filter(cameras.contains)
+        approved.serviceCalls = (declared.serviceCalls ?? []).filter { services.contains($0.domain + "." + $0.service) }
+        var manifest = review.manifest
+        manifest.connections = [approved]
+        try HomeAssistantDeviceVault().approve(manifest: manifest, owner: review.owner, remoteCredential: review.credential)
+        homeAccessReview = nil
+        refreshScreen()
+    }
+
     struct CustomConnectionUse: Identifiable {
         let screen: ScreenLibrary.Saved
         let manifest: DashboardManifest
@@ -1728,6 +1768,7 @@ import ScreenpunkLocalTransport
         let use: CustomConnectionUse
         let status: CustomHTTPDeviceVault.Status?
         let setupOrigin: String?
+        let proposedReadFields: [String:String]?
     }
     @Published var customConnectionPrompt: CustomConnectionPrompt?
 
@@ -1748,7 +1789,9 @@ import ScreenpunkLocalTransport
         let status = customConnectionStatus(use.declaration)
         let setupOrigin = status == nil && savedCustomConnections.allSatisfy({ $0.id != use.declaration.id })
             ? suggestedCredentialRegistrationOrigin(use, owner: owner) : nil
-        customConnectionPrompt = .init(owner: owner, use: use, status: status, setupOrigin: setupOrigin)
+        let proposed = use.screen.installedByRemoteUpdate == true && status == nil && use.declaration.auth == nil &&
+            !use.sendsJSON && savedCustomConnections.allSatisfy({ $0.id != use.declaration.id }) ? customConnectionProposal(use)?.fields : nil
+        customConnectionPrompt = .init(owner: owner, use: use, status: status, setupOrigin: setupOrigin, proposedReadFields: proposed)
     }
 
     func dismissCustomConnectionPrompt(_ prompt: CustomConnectionPrompt) {
@@ -1768,6 +1811,13 @@ import ScreenpunkLocalTransport
 
     func approveCustomConnectionPrompt(_ prompt: CustomConnectionPrompt) throws {
         try requireCurrentCustomConnectionPrompt(prompt)
+        if let fields = prompt.proposedReadFields {
+            guard customConnectionProposal(prompt.use)?.fields == fields else { throw ConnectionFailure.permissionRequired }
+            try customHTTPVault.approveNewReadConnection(owner: prompt.owner, screenID: customHTTPApprovalScope(prompt.use.screen.id),
+                                                        alias: prompt.use.alias, declaration: prompt.use.declaration, fields: fields)
+            dismissCustomConnectionPrompt(prompt)
+            return
+        }
         guard let status = prompt.status else { throw ConnectionFailure.permissionRequired }
         try customHTTPVault.approve(owner: prompt.owner, screenID: customHTTPApprovalScope(prompt.use.screen.id),
                                    manifest: prompt.use.manifest, alias: prompt.use.alias,
@@ -2357,7 +2407,11 @@ import ScreenpunkLocalTransport
         return PublicDataApprovalStore.key(owner: owner, dashboardID: manifest.dashboardId, connections: manifest.connections, revision: manifest.revision)
     }
     func publicDataAllowed(_ manifest: DashboardManifest) -> Bool {
-        publicApprovalKey(manifest).map { UserDefaults.standard.bool(forKey: $0) } ?? false
+        guard let key = publicApprovalKey(manifest) else { return false }
+        if let saved = installedScreens.first(where: { $0.revision == manifest.revision }), saved.installedByRemoteUpdate == true {
+            return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+        }
+        return UserDefaults.standard.bool(forKey: key)
     }
     func setPublicDataAllowed(_ allowed: Bool, for manifest: DashboardManifest) {
         guard let key = publicApprovalKey(manifest) else { return }
@@ -2562,7 +2616,7 @@ import ScreenpunkLocalTransport
     }
     private func observeRemoteAuthoringCapability(_ status: AgentStatus) {
         guard status.profileID == cloud.session?.profileID else { return }
-        let supported = status.remoteAuthoringVersion == 1 && status.authoringCapabilities?.supportsV2 == true
+        let supported = status.remoteScreenUpdatesVersion == 1 && status.authoringCapabilities?.supportsV2 == true
         let changed = cloudSupportsRemoteAuthoring != supported
         if changed {
             cloudSupportsRemoteAuthoring = supported
@@ -2571,28 +2625,27 @@ import ScreenpunkLocalTransport
         if supported { wakeRemoteAuthoring() }
     }
 
-    func remoteAuthoringPermissions() async throws -> [RemoteAuthoringGrant] {
+    func remoteScreenUpdates() async throws -> Bool {
         guard supportsRemoteAuthoring, let token = cloud.session?.accessToken else { throw ConnectionFailure.validationFailed }
-        let response: RemoteAuthoringPermissions = try await cloud.call(Self.remoteAuthoringPath + "/permissions", authorizationToken: token)
-        guard supportsRemoteAuthoring, cloud.session?.accessToken == token, !Task.isCancelled else { throw CancellationError() }
-        return response.grants
+        let response: RemoteScreenUpdatesSetting = try await cloud.call(Self.remoteAuthoringPath + "/updates", authorizationToken: token)
+        guard cloud.session?.accessToken == token, !Task.isCancelled else { throw CancellationError() }
+        return response.allowed
     }
 
-    func setRemoteAuthoringPermission(_ grant: RemoteAuthoringGrant, allowCreate: Bool, allowEdit: Bool) async throws -> [RemoteAuthoringGrant] {
-        guard supportsRemoteAuthoring, let token = cloud.session?.accessToken, remoteAuthoringPermissionWrite == nil,
-              (allowCreate != grant.allowCreate) != (allowEdit != grant.allowEdit) else { throw ConnectionFailure.validationFailed }
+    func setRemoteScreenUpdates(_ allowed: Bool) async throws -> Bool {
+        guard supportsRemoteAuthoring, let token = cloud.session?.accessToken, remoteAuthoringPermissionWrite == nil else {
+            throw ConnectionFailure.validationFailed
+        }
         let write = UUID()
         remoteAuthoringPermissionWrite = write
         remoteAuthoringConsentGeneration = UUID()
-        let kind = allowCreate != grant.allowCreate ? "create" : "edit"
         defer {
             if remoteAuthoringPermissionWrite == write { remoteAuthoringPermissionWrite = nil; wakeRemoteAuthoring() }
         }
-        let response: RemoteAuthoringPermissions = try await cloud.call(Self.remoteAuthoringPath + "/permissions", method: "PUT",
-            body: ["grantID": grant.grantID, "kind": kind, "allowed": kind == "create" ? allowCreate : allowEdit], authorizationToken: token)
-        guard supportsRemoteAuthoring, cloud.session?.accessToken == token, remoteAuthoringPermissionWrite == write,
-              !Task.isCancelled else { throw CancellationError() }
-        return response.grants
+        let response: RemoteScreenUpdatesSetting = try await cloud.call(Self.remoteAuthoringPath + "/updates", method: "PUT",
+            body: ["allowed": allowed], authorizationToken: token)
+        guard cloud.session?.accessToken == token, remoteAuthoringPermissionWrite == write, !Task.isCancelled else { throw CancellationError() }
+        return response.allowed
     }
 
     private var canProcessRemoteAuthoring: Bool {
@@ -2610,7 +2663,7 @@ import ScreenpunkLocalTransport
                 try await self.syncInventory()
                 guard self.isCurrentRemoteAuthoring(library, session: session, generation: generation),
                       consent == self.remoteAuthoringConsentGeneration else { return .idle }
-                let response: RemoteAuthoringInbox = try await self.cloud.call(Self.remoteAuthoringPath + "/intents", authorizationToken: session.accessToken)
+                let response: RemoteAuthoringInbox = try await self.cloud.call(Self.remoteAuthoringPath + "/updates/intents", authorizationToken: session.accessToken)
                 let actionable = response.intents.filter { intent in
                     intent.status == .queued || intent.status == .completed ||
                         (intent.applyClaimed == true && library.hasApplicationReceipt(requestID: intent.operationID))
@@ -2714,6 +2767,10 @@ import ScreenpunkLocalTransport
         let owner = permissionOwner
         let receipt = try measureRequestApply(requestID) {
             try library.applyAuthoringResult(result, remoteApprovalRotation: { prior, next in
+                if let previous = self.installedManifests.first(where: { $0.revision == snapshot.context.baseRevision }),
+                   previous.connections.contains(where: { $0.alias == "home" }) {
+                    try HomeAssistantDeviceVault().revokeScreen(owner: owner, dashboardID: previous.dashboardId)
+                }
                 try self.customHTTPVault.rotateScreenApprovalScope(owner: owner, priorScope: prior, nextScope: next)
             })
         }
@@ -3129,6 +3186,10 @@ import ScreenpunkLocalTransport
     func refreshConnections() { refreshScreen() }
     private func refreshScreen() {
         defer {
+            if let review = homeAccessReview, review.owner != permissionOwner ||
+                !installedScreens.contains(where: { $0.id == review.screenID && $0.revision == review.id }) {
+                homeAccessReview = nil
+            }
             if let prompt = customConnectionPrompt,
                prompt.owner != permissionOwner || prompt.use.screen.revision != screen?.revision {
                 customConnectionPrompt = nil
@@ -3152,6 +3213,7 @@ import ScreenpunkLocalTransport
                 var parsed = try JSONDecoder().decode(DashboardManifest.self, from: Data(file.content.utf8))
                 try PackageValidator.validate(parsed, maximumExpandedBytes: saved.catalogAssetPaths == nil ? PackageLimits.expandedBytes : nil)
                 parsed.revision = saved.revision
+                if saved.installedByRemoteUpdate == true && parsed.connections.contains(where: { $0.alias == "home" }) { parsed.dashboardId = customHTTPApprovalScope(saved.id) }
                 let declaredDigest = parsed.files.first(where: { $0.path == "app.js" })?.sha256
                 let enriched = LegacyGeneratorConnection.enrich(parsed, appDigest: declaredDigest)
                 if enriched != parsed, let source = try? library?.store(for: saved).assets["app.js"] {
@@ -3176,14 +3238,22 @@ import ScreenpunkLocalTransport
                (try? PackageValidator.validate(parsed, maximumExpandedBytes: screen.catalogAssetPaths == nil ? PackageLimits.expandedBytes : nil)) != nil {
                 // Local immutable revision is the authority for device-approved credentials.
                 parsed.revision = screen.revision
+                if screen.installedByRemoteUpdate == true && parsed.connections.contains(where: { $0.alias == "home" }) { parsed.dashboardId = customHTTPApprovalScope(screen.id) }
                 let declaredDigest = parsed.files.first(where: { $0.path == "app.js" })?.sha256
                 if LegacyGeneratorConnection.enrich(parsed, appDigest: declaredDigest) != parsed,
                    let source = assets?.assets["app.js"] {
                     parsed = LegacyGeneratorConnection.enrich(parsed, appDigest: CatalogContract.digest(source.data))
                 }
                 manifest = parsed
+                if screen.installedByRemoteUpdate == true, !settingsOpen, homeAccessReview == nil,
+                   offeredHomeRevision != screen.revision,
+                   !HomeAssistantDeviceVault().isConfigured(owner: owner, dashboardID: parsed.dashboardId, revision: screen.revision) {
+                    requestHomeAccessReview(screen, manifest: parsed)
+                }
                 let scope = HomeAssistantDeviceRuntime.Scope(owner: owner, revision: screen.revision, dashboardId: parsed.dashboardId)
-                homeAssistant = HomeAssistantDeviceRuntime(vault: HomeAssistantDeviceVault(), scope: { scope })
+                if screen.installedByRemoteUpdate != true || parsed.connections.contains(where: { $0.alias == "home" }) {
+                    homeAssistant = HomeAssistantDeviceRuntime(vault: HomeAssistantDeviceVault(), scope: { scope })
+                }
                 if parsed.connections.contains(where: { $0.customHTTP != nil }) {
                     customHTTP = CustomHTTPDeviceRuntime(owner: owner, screenID: customHTTPApprovalScope(screen.id), manifest: parsed, vault: customHTTPVault,
                         accessRequired: { [weak self] alias in

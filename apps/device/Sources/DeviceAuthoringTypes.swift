@@ -315,16 +315,8 @@ struct AgentRequestV2: Decodable {
     let remoteOperationID: String?
 }
 
-struct RemoteAuthoringGrant: Codable, Equatable, Identifiable {
-    let grantID: String
-    let name: String
-    let allowCreate: Bool
-    let allowEdit: Bool
-    var id: String { grantID }
-}
-
-struct RemoteAuthoringPermissions: Decodable {
-    let grants: [RemoteAuthoringGrant]
+struct RemoteScreenUpdatesSetting: Decodable {
+    let allowed: Bool
 }
 
 struct RemoteAuthoringIntent: Decodable {
@@ -787,16 +779,15 @@ func deviceAuthoringContract(isRemoteIntent: Bool, route: AuthoringRoute, prepar
                              supportsCustomHTTP: Bool, supportsConnectionPrefill: Bool,
                              supportsCredentialRegistration: Bool, supportsCustomHTTPJSONPost: Bool)
     -> (runtime: AuthoringRuntimeV1, designGuidance: AuthoringDesignGuidanceV1) {
-    if isRemoteIntent { return (AuthoringContract.runtime, AuthoringContract.designGuidance) }
     let supportsPublicPageText = route == .local || (preparingV2 && cloudSupportsPublicPageText)
     return (
         AuthoringContract.runtime(
-            supportsScreenData: supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
-            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: supportsCredentialRegistration,
+            supportsScreenData: !isRemoteIntent && supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
+            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: !isRemoteIntent && supportsCredentialRegistration,
             supportsPublicPageText: supportsPublicPageText, supportsCustomHTTPJSONPost: supportsCustomHTTPJSONPost),
         AuthoringContract.designGuidance(
-            supportsScreenData: supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
-            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: supportsCredentialRegistration,
+            supportsScreenData: !isRemoteIntent && supportsScreenData, supportsCustomHTTP: supportsCustomHTTP,
+            supportsConnectionPrefill: supportsConnectionPrefill, supportsCredentialRegistration: !isRemoteIntent && supportsCredentialRegistration,
             supportsPublicPageText: supportsPublicPageText, supportsCustomHTTPJSONPost: supportsCustomHTTPJSONPost)
     )
 }

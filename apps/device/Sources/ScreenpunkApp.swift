@@ -102,7 +102,7 @@ struct DeviceRootView: View {
     @State private var swipeSettling = false
     @State private var swipeCoverOpacity = 0.0
 
-    var body: some View {
+    private var displayContent: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             screenLayer
@@ -166,6 +166,10 @@ struct DeviceRootView: View {
             if !model.settingsOpen { model.setForeground(false) }
             speech.cancel()
         }
+    }
+
+    private var displayWithSheets: some View {
+        displayContent
         .fullScreenCover(isPresented: $model.settingsOpen, onDismiss: {
             settingsCoverPresented = false
             advanceOnboarding()
@@ -213,6 +217,9 @@ struct DeviceRootView: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { weatherDestination = nil } } }
             }
         }
+        .sheet(item: Binding(get: { model.settingsOpen || scenePhase != .active ? nil : model.homeAccessReview }, set: { model.homeAccessReview = $0 })) { review in
+            HomeAccessReviewSheet(model: model, review: review)
+        }
         .modifier(CustomConnectionAccessModal(model: model, isHost: scenePhase == .active && !model.settingsOpen &&
             model.screenDataPrompt == nil && galleryIntro == nil && weatherDestination == nil &&
             !onboardingHelpInFlight && !settingsCoverPresented && !speech.recording))
@@ -233,18 +240,13 @@ struct DeviceRootView: View {
         } message: { _ in
             Text("Weather starts in Ann Arbor. Choose a U.S. location, or keep it for now. Use my location asks permission for a single lookup; it does not track you.")
         }
+    }
+
+    var body: some View {
+        displayWithSheets
         .onAppear { updatePluginSetupProgress(); advanceOnboarding() }
         .onChange(of: pluginSetupInput) { _ in updatePluginSetupProgress() }
-        .task(id: pluginSetupProgress.wakeDeadline) {
-            guard let deadline = pluginSetupProgress.wakeDeadline else { return }
-            let scope = pluginSetupProgress.scope
-            do {
-                try await Task.sleep(nanoseconds: UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000))
-            } catch { return }
-            guard !Task.isCancelled, pluginSetupProgress.scope == scope,
-                  pluginSetupProgress.wakeDeadline == deadline else { return }
-            updatePluginSetupProgress()
-        }
+        .task(id: pluginSetupProgress.wakeDeadline) { await waitForPluginSetupDeadline() }
         .onChange(of: onboardingHelpContext) { _ in advanceOnboarding() }
         .onChange(of: model.canFinishAgentSetup) { _ in advanceOnboarding() }
         .onChange(of: model.galleryIntroOwner) { _ in advanceOnboarding() }
@@ -317,6 +319,16 @@ struct DeviceRootView: View {
         } else { scope = nil }
         return .init(scope: scope, pluginConnected: model.onboardingCloudPluginConnected,
                      listenerReady: model.canFinishAgentSetup)
+    }
+
+    private func waitForPluginSetupDeadline() async {
+        guard let deadline = pluginSetupProgress.wakeDeadline else { return }
+        let scope = pluginSetupProgress.scope
+        let delay = UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000)
+        do { try await Task.sleep(nanoseconds: delay) } catch { return }
+        guard !Task.isCancelled, pluginSetupProgress.scope == scope,
+              pluginSetupProgress.wakeDeadline == deadline else { return }
+        updatePluginSetupProgress()
     }
 
     private func updatePluginSetupProgress() {
@@ -1187,6 +1199,75 @@ enum DeviceSettingsPage: String, Hashable {
         }
     }
 }
+private struct HomeAccessReviewSheet: View {
+    @ObservedObject var model: DeviceModel
+    let review: DeviceModel.HomeAccessReview
+    @State private var reads: Set<String>
+    @State private var cameras: Set<String> = []
+    @State private var services: Set<String> = []
+    @State private var problem: String?
+
+    init(model: DeviceModel, review: DeviceModel.HomeAccessReview) {
+        self.model = model
+        self.review = review
+        let home = review.manifest.connections.first { $0.alias == "home" }
+        _reads = State(initialValue: Set(home?.readEntities ?? []))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Screen", value: review.screenName)
+                    LabeledContent("Home Assistant", value: review.credential.origin)
+                }
+                if let home = review.manifest.connections.first(where: { $0.alias == "home" }) {
+                    if let entities = home.readEntities, !entities.isEmpty {
+                        Section("Read sensor and entity states") {
+                            ForEach(entities, id: \.self) { entity in choice(entity, key: entity, selection: $reads) }
+                        }
+                    }
+                    if let entities = home.cameraEntities, !entities.isEmpty {
+                        Section("View cameras") {
+                            ForEach(entities, id: \.self) { entity in choice(entity, key: entity, selection: $cameras) }
+                        }
+                    }
+                    if let calls = home.serviceCalls, !calls.isEmpty {
+                        Section("Run actions") {
+                            ForEach(calls, id: \.domainAndService) { call in
+                                let targets = call.entityIds + (call.allowUntargeted == true ? ["Without a target"] : [])
+                                choice(call.domainAndService + " · " + targets.joined(separator: ", "), key: call.domainAndService, selection: $services)
+                            }
+                        }
+                    }
+                }
+                if let problem { Text(problem).foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Review screen access")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.homeAccessReview = nil } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Approve") {
+                        do { try model.approveHomeAccess(review, reads: reads, cameras: cameras, services: services) }
+                        catch { problem = "The screen or connection changed. Close this review and reopen it." }
+                    }
+                    .disabled(reads.isEmpty && cameras.isEmpty && services.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func choice(_ label: String, key: String, selection: Binding<Set<String>>) -> some View {
+        Toggle(label, isOn: Binding(get: { selection.wrappedValue.contains(key) }, set: { enabled in
+            if enabled { selection.wrappedValue.insert(key) } else { selection.wrappedValue.remove(key) }
+        }))
+    }
+}
+
+private extension HomeAssistantServiceGrant {
+    var domainAndService: String { domain + "." + service }
+}
+
 private struct CustomConnectionAccessModal: ViewModifier {
     @ObservedObject var model: DeviceModel
     let isHost: Bool
@@ -1288,6 +1369,11 @@ private struct CustomConnectionAccessCard: View {
             if let origin {
                 Text(verbatim: origin).font(.callout.monospaced()).textSelection(.enabled)
             }
+            if let fields = prompt.proposedReadFields {
+                ForEach(prompt.use.declaration.fields.filter { $0.id != prompt.use.declaration.originField }, id: \.id) { field in
+                    if let value = fields[field.id] { LabeledContent(field.label, value: value) }
+                }
+            }
             VStack(alignment: .leading, spacing: 5) {
                 Text("Connection details").font(.subheadline.weight(.semibold))
                 ForEach(prompt.use.declaration.operations, id: \.name) { operation in
@@ -1338,7 +1424,7 @@ private struct CustomConnectionAccessCard: View {
 
     private var primaryButton: some View {
         let hasCertificate = registration?.certificateFingerprint != nil
-        let canApprove = !manualSetupRequired && (prompt.status != nil || prompt.setupOrigin != nil)
+        let canApprove = !manualSetupRequired && (prompt.status != nil || prompt.setupOrigin != nil || prompt.proposedReadFields != nil)
         let approval = prompt.use.sendsJSON ? "Allow sending JSON" : "Approve"
         let title = hasCertificate ? "Trust and allow" : canApprove ? approval : "Connection settings"
         return Button {
@@ -1358,7 +1444,7 @@ private struct CustomConnectionAccessCard: View {
     }
 
     private func allow() {
-        if prompt.status == nil {
+        if prompt.status == nil && prompt.proposedReadFields == nil {
             action = .prepare
             return
         }
@@ -2123,7 +2209,20 @@ struct DeviceSettingsView: View {
                     }
                 }
                 if aliases.contains("home") {
-                    DeviceHomeAssistantScreenSettings(owner: owner, manifest: manifest, onChange: model.refreshConnections)
+                    if saved.installedByRemoteUpdate == true {
+                        Section("Home Assistant") {
+                            Button("Review screen access") { model.requestHomeAccessReview(saved, manifest: manifest) }
+                                .disabled(HomeAssistantDeviceVault().credentialStatus(owner: owner) == nil)
+                            if HomeAssistantDeviceVault().isConfigured(owner: owner, dashboardID: manifest.dashboardId, revision: saved.revision) {
+                                Button("Revoke access", role: .destructive) {
+                                    do { try HomeAssistantDeviceVault().revokeScreen(owner: owner, dashboardID: manifest.dashboardId); model.refreshConnections() }
+                                    catch { model.message = "Couldn’t revoke screen access." }
+                                }
+                            }
+                        }
+                    } else {
+                        DeviceHomeAssistantScreenSettings(owner: owner, manifest: manifest, onChange: model.refreshConnections)
+                    }
                     sharedLink(.home)
                 }
                 if !aliases.isDisjoint(with: ["googleCalendar", "google-calendar"]) {
@@ -2155,6 +2254,10 @@ struct DeviceSettingsView: View {
             }
         }
         .navigationTitle(saved.displayName)
+        .sheet(item: Binding(get: { model.homeAccessReview?.screenID == saved.id ? model.homeAccessReview : nil },
+                             set: { model.homeAccessReview = $0 })) { review in
+            HomeAccessReviewSheet(model: model, review: review)
+        }
         .disabled(model.accountOperationInProgress)
     }
 

@@ -68,6 +68,10 @@ public enum PackageValidator {
 
         for connection in manifest.connections {
             do {
+                if let reads = connection.readEntities {
+                    guard connection.alias == "home" else { throw ConnectionFailure.validationFailed }
+                    try HomeAssistantProvisioning.validateReadEntities(reads)
+                }
                 if connection.serviceCalls != nil && connection.alias != "home" { throw ConnectionFailure.validationFailed }
                 try HomeAssistantServiceGrant.validate(connection.serviceCalls ?? [])
                 if connection.cameraEntities != nil && connection.alias != "home" { throw ConnectionFailure.validationFailed }

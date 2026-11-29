@@ -16,7 +16,7 @@ public struct HomeAssistantServiceGrant: Codable, Sendable, Equatable {
     private static func identifier(_ value: String) -> Bool {
         (1...128).contains(value.utf8.count) && value.range(of: "^[a-z0-9_]+$", options: .regularExpression) == value.startIndex..<value.endIndex
     }
-    private static func entity(_ value: String) -> Bool {
+    static func entity(_ value: String) -> Bool {
         value.utf8.count <= 255 && value.split(separator: ".", omittingEmptySubsequences: false).count == 2 &&
         value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { identifier(String($0)) }
     }
