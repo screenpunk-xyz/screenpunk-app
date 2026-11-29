@@ -213,7 +213,7 @@ struct DeviceRootView: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { weatherDestination = nil } } }
             }
         }
-        .sheet(item: $model.homeAccessReview) { review in
+        .sheet(item: Binding(get: { model.settingsOpen || scenePhase != .active ? nil : model.homeAccessReview }, set: { model.homeAccessReview = $0 })) { review in
             HomeAccessReviewSheet(model: model, review: review)
         }
         .modifier(CustomConnectionAccessModal(model: model, isHost: scenePhase == .active && !model.settingsOpen &&
@@ -2245,6 +2245,10 @@ struct DeviceSettingsView: View {
             }
         }
         .navigationTitle(saved.displayName)
+        .sheet(item: Binding(get: { model.homeAccessReview?.screenID == saved.id ? model.homeAccessReview : nil },
+                             set: { model.homeAccessReview = $0 })) { review in
+            HomeAccessReviewSheet(model: model, review: review)
+        }
         .disabled(model.accountOperationInProgress)
     }
 
