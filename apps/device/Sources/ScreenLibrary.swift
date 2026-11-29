@@ -33,6 +33,7 @@ import ScreenpunkCore
 
     struct Saved: Codable, Identifiable {
         let id: String; let revision: String; let artifact: ScreenArtifact
+        var remotePublicData: Bool? = nil
         var catalogPackageSchema: Int? = nil
         var catalogAssetPaths: [String]? = nil
         var displayNameOverride: String? = nil
@@ -1426,15 +1427,16 @@ import ScreenpunkCore
         guard let content, let manifest = try? JSONDecoder().decode(DashboardManifest.self, from: Data(content.utf8)),
               manifest.screenData == nil, manifest.eventRules?.isEmpty != false, manifest.deviceBehavior == nil else { return false }
         return manifest.connections.allSatisfy { connection in
-            guard let custom = connection.customHTTP, connection.publicHTTP == nil,
+            if connection.publicHTTP != nil { return true }
+            guard connection.customHTTP != nil,
                   connection.operations == nil, connection.serviceCalls == nil, connection.cameraEntities == nil else { return false }
-            return custom.operations.allSatisfy { $0.method == "GET" }
+            return true
         }
     }
 
     private func permitsRemoteAuthoringResult(_ result: AuthoringResultV2, request: AuthoringRequestV2) -> Bool {
         guard let screen = result.screen, result.preferenceMutations?.isEmpty != false,
-              result.connectionSetupProposals?.isEmpty != false else { return false }
+              result.durablePreferenceAuthorization == nil else { return false }
         let current = state.screens.first { $0.id == request.context.screenID }
         if let current, !supportsRemoteAuthoringEdit(current) { return false }
         guard let manifest = screen.files.first(where: { $0.path.lowercased() == "manifest.json" }) else { return true }
@@ -1728,7 +1730,7 @@ import ScreenpunkCore
             let revision = UUID().uuidString
             let directory = root.appendingPathComponent(revision, isDirectory: true)
             do {
-                let saved: Saved
+                var saved: Saved
                 if request.context.currentScreen?.packageSchema == 3 {
                     guard let current, current.hasNativeAssets,
                           let pin = state.authoring?.revisionPins?[request.requestID],
@@ -1770,6 +1772,7 @@ import ScreenpunkCore
                 }
                 stagedRevision = revision
                 if let remoteApprovalRotation {
+                    saved.remotePublicData = true
                     let priorScope = customHTTPApprovalScope(screenID: saved.id)
                     let nextScope = "remote-approval/" + UUID().uuidString
                     try remoteApprovalRotation(priorScope, nextScope)

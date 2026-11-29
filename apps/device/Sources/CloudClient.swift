@@ -21,7 +21,7 @@ struct AgentStatus: Decodable {
     let profileID: String?
     let authoringCapabilities: CloudAuthoringCapabilities?
     let credentialRegistrationVersion: Int?
-    let remoteAuthoringVersion: Int?
+    let remoteScreenUpdatesVersion: Int?
     let latestRequest: Summary?
     let awaitingApplicationRequestIDs: [String]?
     let command: Command?

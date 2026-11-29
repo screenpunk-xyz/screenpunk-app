@@ -47,6 +47,26 @@ final class ScreenLibraryAuthoringTests: XCTestCase {
         XCTAssertEqual(library.state.screens.first { $0.id == snapshot.context.screenID }?.artifact.title, "Remote")
     }
 
+    @MainActor func testRemoteWeatherCreationProvisionsPublicDataForTheInstalledRevision() throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScreenLibrary(accountID: "fixture-account", rootDirectory: root)
+        let weather = try XCTUnwrap(StarterScreens.templates().first { $0.id == "starter-weather" })
+        var input = try request(library, id: UUID().uuidString.lowercased())
+        input.delivery.route = "cloud"
+        let snapshot = try library.makeAuthoringRequestV2(from: input)
+        try library.saveRemoteAuthoringRequest(snapshot)
+        let result = AuthoringResultV2(requestID: snapshot.requestID, inputDigest: snapshot.delivery.snapshotDigest,
+            preferenceRevisions: [:], operationID: UUID().uuidString,
+            screen: .init(title: weather.artifact.title, entry: weather.artifact.entry,
+                          files: weather.artifact.files.map { .write(path: $0.path, content: $0.content) }))
+        let receipt = try library.applyAuthoringResult(result, remoteApprovalRotation: { _, _ in }, now: 2_000)
+        XCTAssertEqual(receipt.status, "applied", String(describing: receipt))
+        let reopened = try ScreenLibrary(accountID: "fixture-account", rootDirectory: root)
+        let installed = try XCTUnwrap(reopened.state.screens.first { $0.id == snapshot.context.screenID })
+        XCTAssertEqual(installed.remotePublicData, true)
+        XCTAssertTrue(reopened.supportsRemoteAuthoringEdit(installed))
+    }
+
     @MainActor func testRemoteEditWithUnchangedConnectionRequiresFreshApproval() async throws {
         let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
         let library = try ScreenLibrary(accountID: "fixture-account", rootDirectory: root)

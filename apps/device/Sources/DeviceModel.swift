@@ -1415,10 +1415,10 @@ import ScreenpunkLocalTransport
         guard preparingV2 || screen?.hasNativeAssets != true else { throw DeviceError.message("This screen requires an agent that supports package assets.") }
         let source = preparingV2 ? nil : screen.map { AuthoringScreen(title: $0.artifact.title, entry: $0.artifact.entry, files: $0.artifact.files.map { .init(path: $0.path, content: $0.content) }) }
         let supportsScreenData = remoteIntent == nil && (route == .local || screenDataSocketID != nil)
-        let supportsCustomHTTP = remoteIntent == nil && preparingV2 && (route == .local || cloudSupportsCustomHTTP)
+        let supportsCustomHTTP = preparingV2 && (route == .local || cloudSupportsCustomHTTP)
         let supportsCustomHTTPJSONPost = supportsCustomHTTP && (route == .local || cloudSupportsCustomHTTPJSONPost)
         let supportsConnectionPrefill = supportsCustomHTTP && route == .cloud && cloudSupportsConnectionPrefill
-        let supportsCredentialRegistration = supportsConnectionPrefill && cloudSupportsCredentialRegistration
+        let supportsCredentialRegistration = remoteIntent == nil && supportsConnectionPrefill && cloudSupportsCredentialRegistration
         let contract = deviceAuthoringContract(isRemoteIntent: remoteIntent != nil, route: route, preparingV2: preparingV2,
                                                cloudSupportsPublicPageText: cloudSupportsPublicPageText, supportsScreenData: supportsScreenData,
                                                supportsCustomHTTP: supportsCustomHTTP, supportsConnectionPrefill: supportsConnectionPrefill,
@@ -2357,7 +2357,11 @@ import ScreenpunkLocalTransport
         return PublicDataApprovalStore.key(owner: owner, dashboardID: manifest.dashboardId, connections: manifest.connections, revision: manifest.revision)
     }
     func publicDataAllowed(_ manifest: DashboardManifest) -> Bool {
-        publicApprovalKey(manifest).map { UserDefaults.standard.bool(forKey: $0) } ?? false
+        guard let key = publicApprovalKey(manifest) else { return false }
+        if let saved = installedScreens.first(where: { $0.revision == manifest.revision }), saved.remotePublicData == true {
+            return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+        }
+        return UserDefaults.standard.bool(forKey: key)
     }
     func setPublicDataAllowed(_ allowed: Bool, for manifest: DashboardManifest) {
         guard let key = publicApprovalKey(manifest) else { return }
@@ -2562,7 +2566,7 @@ import ScreenpunkLocalTransport
     }
     private func observeRemoteAuthoringCapability(_ status: AgentStatus) {
         guard status.profileID == cloud.session?.profileID else { return }
-        let supported = status.remoteAuthoringVersion == 1 && status.authoringCapabilities?.supportsV2 == true
+        let supported = status.remoteScreenUpdatesVersion == 1 && status.authoringCapabilities?.supportsV2 == true
         let changed = cloudSupportsRemoteAuthoring != supported
         if changed {
             cloudSupportsRemoteAuthoring = supported
@@ -2571,28 +2575,27 @@ import ScreenpunkLocalTransport
         if supported { wakeRemoteAuthoring() }
     }
 
-    func remoteAuthoringPermissions() async throws -> [RemoteAuthoringGrant] {
+    func remoteScreenUpdates() async throws -> Bool {
         guard supportsRemoteAuthoring, let token = cloud.session?.accessToken else { throw ConnectionFailure.validationFailed }
-        let response: RemoteAuthoringPermissions = try await cloud.call(Self.remoteAuthoringPath + "/permissions", authorizationToken: token)
-        guard supportsRemoteAuthoring, cloud.session?.accessToken == token, !Task.isCancelled else { throw CancellationError() }
-        return response.grants
+        let response: RemoteScreenUpdatesSetting = try await cloud.call(Self.remoteAuthoringPath + "/updates", authorizationToken: token)
+        guard cloud.session?.accessToken == token, !Task.isCancelled else { throw CancellationError() }
+        return response.allowed
     }
 
-    func setRemoteAuthoringPermission(_ grant: RemoteAuthoringGrant, allowCreate: Bool, allowEdit: Bool) async throws -> [RemoteAuthoringGrant] {
-        guard supportsRemoteAuthoring, let token = cloud.session?.accessToken, remoteAuthoringPermissionWrite == nil,
-              (allowCreate != grant.allowCreate) != (allowEdit != grant.allowEdit) else { throw ConnectionFailure.validationFailed }
+    func setRemoteScreenUpdates(_ allowed: Bool) async throws -> Bool {
+        guard supportsRemoteAuthoring, let token = cloud.session?.accessToken, remoteAuthoringPermissionWrite == nil else {
+            throw ConnectionFailure.validationFailed
+        }
         let write = UUID()
         remoteAuthoringPermissionWrite = write
         remoteAuthoringConsentGeneration = UUID()
-        let kind = allowCreate != grant.allowCreate ? "create" : "edit"
         defer {
             if remoteAuthoringPermissionWrite == write { remoteAuthoringPermissionWrite = nil; wakeRemoteAuthoring() }
         }
-        let response: RemoteAuthoringPermissions = try await cloud.call(Self.remoteAuthoringPath + "/permissions", method: "PUT",
-            body: ["grantID": grant.grantID, "kind": kind, "allowed": kind == "create" ? allowCreate : allowEdit], authorizationToken: token)
-        guard supportsRemoteAuthoring, cloud.session?.accessToken == token, remoteAuthoringPermissionWrite == write,
-              !Task.isCancelled else { throw CancellationError() }
-        return response.grants
+        let response: RemoteScreenUpdatesSetting = try await cloud.call(Self.remoteAuthoringPath + "/updates", method: "PUT",
+            body: ["allowed": allowed], authorizationToken: token)
+        guard cloud.session?.accessToken == token, remoteAuthoringPermissionWrite == write, !Task.isCancelled else { throw CancellationError() }
+        return response.allowed
     }
 
     private var canProcessRemoteAuthoring: Bool {
@@ -2610,7 +2613,7 @@ import ScreenpunkLocalTransport
                 try await self.syncInventory()
                 guard self.isCurrentRemoteAuthoring(library, session: session, generation: generation),
                       consent == self.remoteAuthoringConsentGeneration else { return .idle }
-                let response: RemoteAuthoringInbox = try await self.cloud.call(Self.remoteAuthoringPath + "/intents", authorizationToken: session.accessToken)
+                let response: RemoteAuthoringInbox = try await self.cloud.call(Self.remoteAuthoringPath + "/updates/intents", authorizationToken: session.accessToken)
                 let actionable = response.intents.filter { intent in
                     intent.status == .queued || intent.status == .completed ||
                         (intent.applyClaimed == true && library.hasApplicationReceipt(requestID: intent.operationID))
