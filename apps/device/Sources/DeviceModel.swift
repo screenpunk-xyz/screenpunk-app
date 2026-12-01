@@ -281,6 +281,7 @@ import ScreenpunkLocalTransport
     private var cloudSupportsConnectionPrefill = false
     @Published private var cloudSupportsCredentialRegistration = false
     @Published private var cloudSupportsRemoteAuthoring = false
+    private let catalogPlacementPump = CatalogWorkPump()
     private let remoteAuthoringPump = CatalogWorkPump()
     private var remoteAuthoringPermissionWrite: UUID?
     private var remoteAuthoringConsentGeneration = UUID()
@@ -2618,8 +2619,62 @@ import ScreenpunkLocalTransport
             requestRefresh()
         }
     }
+    private func processCatalogPlacements(_ status: AgentStatus) {
+        guard status.catalogPlacements?.isEmpty == false, let library, let session = cloud.session,
+              status.profileID == session.profileID, let binding = catalogBinding else { return }
+        let generation = connectionGeneration
+        catalogPlacementPump.request { [weak self, weak library] in
+            guard let self, let library else { return .idle }
+            @MainActor func current() -> Bool {
+                self.foreground && self.connectionActive && self.catalogBinding == binding &&
+                    self.library === library && self.connectionGeneration == generation &&
+                    self.cloud.session?.accessToken == session.accessToken && !Task.isCancelled
+            }
+            guard current() else { return .idle }
+            guard !self.busy, !self.requestPending, !self.routeChangeBlocked, !self.accountOperationInProgress else {
+                return .retry(Date().addingTimeInterval(5))
+            }
+            do {
+                let fresh: AgentStatus = try await self.cloud.call("api/device/status", authorizationToken: session.accessToken)
+                guard current(), fresh.profileID == session.profileID, let work = fresh.catalogPlacements?.first else { return .idle }
+                let legacy = Set(work.legacyLocalIDs ?? [])
+                let installed = library.state.screens.filter { screen in
+                    let ids = library.state.catalogScreenIDs?[screen.id] ?? []
+                    return ids.contains(work.screenID) || (ids.isEmpty && legacy.contains(screen.id))
+                }
+                var ack = ["status": "applied"]
+                do {
+                    if work.present && installed.isEmpty {
+                        guard self.canAddCatalogScreen else { return .retry(Date().addingTimeInterval(10)) }
+                        let items = try await self.availableCatalogScreens()
+                        guard current() else { return .idle }
+                        guard let item = items.first(where: { $0.catalogScreenID == work.screenID }) else {
+                            throw DeviceError.message("This catalog backup is unavailable or already associated with a local screen.")
+                        }
+                        try await self.addCatalogScreen(item)
+                    } else if !work.present {
+                        for screen in installed { try library.remove(screen.id) }
+                        self.refreshScreen()
+                    }
+                } catch let error as URLError { throw error }
+                catch {
+                    guard current() else { return .idle }
+                    ack = ["status": "failed", "error": String(error.localizedDescription.prefix(200))]
+                }
+                guard current() else { return .idle }
+                try await self.syncInventory()
+                guard current() else { return .idle }
+                let _: EmptyResponse = try await self.cloud.call("api/device/commands/\(work.id)/ack",
+                    method: "POST", body: ack, authorizationToken: session.accessToken)
+                return .retry(Date().addingTimeInterval(1))
+            } catch {
+                return current() ? .retry(Date().addingTimeInterval(10)) : .idle
+            }
+        }
+    }
     private func observeRemoteAuthoringCapability(_ status: AgentStatus) {
         guard status.profileID == cloud.session?.profileID else { return }
+        processCatalogPlacements(status)
         let supported = status.remoteScreenUpdatesVersion == 1 && status.authoringCapabilities?.supportsV2 == true
         let changed = cloudSupportsRemoteAuthoring != supported
         if changed {
@@ -2800,6 +2855,7 @@ import ScreenpunkLocalTransport
         if releaseRemoteCapability {
             cloudSupportsRemoteAuthoring = false
             remoteAuthoringPump.cancel()
+            catalogPlacementPump.cancel()
         }
         if !pollsLocalAuthoring { agentReady = routePreference == .automatic && localAgent != nil }
     }
@@ -2817,6 +2873,7 @@ import ScreenpunkLocalTransport
         agentWorkingRequestID = nil
         connectionActive = false
         remoteAuthoringPump.cancel()
+        catalogPlacementPump.cancel()
         remoteAuthoringPermissionWrite = nil
         remoteAuthoringConsentGeneration = UUID()
         stopTemporaryHomeAssistant()
@@ -3175,6 +3232,7 @@ import ScreenpunkLocalTransport
         cloudSupportsCredentialRegistration = false
         cloudSupportsRemoteAuthoring = false
         remoteAuthoringPump.cancel()
+        catalogPlacementPump.cancel()
         credentialRegistrationRemovalTask?.cancel()
         cloudSupportsCustomHTTP = false
         cloudSupportsCustomHTTPJSONPost = false
