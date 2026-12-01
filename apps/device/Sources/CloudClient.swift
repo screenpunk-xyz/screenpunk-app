@@ -24,6 +24,13 @@ struct AgentStatus: Decodable {
     let remoteScreenUpdatesVersion: Int?
     let latestRequest: Summary?
     let awaitingApplicationRequestIDs: [String]?
+    struct CatalogPlacement: Decodable {
+        let id: String
+        let screenID: String
+        let present: Bool
+        let legacyLocalIDs: [String]?
+    }
+    let catalogPlacements: [CatalogPlacement]?
     let command: Command?
     struct Command: Decodable { let id: String; let type: String; let screenID: String?; let activationID: String?; let expiresAt: Double }
     struct Summary: Decodable { let id: String; let status: String }
