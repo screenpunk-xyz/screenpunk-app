@@ -590,7 +590,11 @@ import ScreenpunkLocalTransport
         guard !accountOperationInProgress, accountDeletionIntent == nil else { return }
         guard let provider else { choosingSignInProvider = true; return }
         guard !routeChangeBlocked else { message = "Finish or cancel the current request before changing accounts."; return }
-        accountStatusCaption = provider == .apple ? "Signing in with Apple…" : "Signing in with Google…"
+        switch provider {
+        case .apple: accountStatusCaption = "Signing in with Apple…"
+        case .google: accountStatusCaption = "Signing in with Google…"
+        case .reviewer: accountStatusCaption = "Opening partner sign-in…"
+        }
         accountOperationInProgress = true
         defer { accountOperationInProgress = false; accountStatusCaption = nil; startConnection() }
         stopConnection()

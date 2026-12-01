@@ -12,7 +12,7 @@ struct DeviceSession: Codable {
     var profileID: String?
     struct User: Codable { let id: String; let email: String; let name: String? }
 }
-enum CloudSignInProvider: String { case apple, google }
+enum CloudSignInProvider: String { case apple, google, reviewer }
 
 enum CloudSignOutError: Error { case secureCredentialsNotCleared }
 struct AgentStatus: Decodable {
