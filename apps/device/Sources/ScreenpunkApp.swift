@@ -658,6 +658,9 @@ private struct OnboardingAgentConnection: View {
             VStack(spacing: 12) {
                 providerButton("Continue with Apple", provider: .apple)
                 providerButton("Continue with Google", provider: .google)
+                Button("Platform partner reviewers, go here") {
+                    Task { await model.signIn(provider: .reviewer, fromCloudOnboarding: true) }
+                }.font(.callout).frame(minHeight: 44)
             }
             .frame(maxWidth: min(660, 360 * signInScale))
         }
@@ -2417,6 +2420,10 @@ private struct AccountCreationAlert: ViewModifier {
         }) {
             providerOption(.apple, title: "Continue with Apple")
             providerOption(.google, title: "Continue with Google")
+            Button("Platform partner reviewers, go here") {
+                selectedProvider = .reviewer
+                model.choosingSignInProvider = false
+            }.font(.callout).frame(minHeight: 44)
         }
     }
 
