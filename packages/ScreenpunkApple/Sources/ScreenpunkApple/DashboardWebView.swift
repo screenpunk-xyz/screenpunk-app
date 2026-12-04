@@ -226,9 +226,9 @@ public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUI
                                               revision: revision, publicReads: publicReads, resources: rasterResources, screenData: screenData, customHTTP: customHTTP, onHealth: onConnectionHealth)
         super.init()
         #if os(iOS)
-        if let manifest = events?.manifest, let mediaScope, !mediaScope.owner.isEmpty {
-            bridge?.media = MediaPlaybackController(manifest: manifest, assets: store, owner: mediaScope.owner,
-                                                    screen: mediaScope.screen, camera: homeAssistant)
+        if let manifest = events?.manifest, let mediaScope, !mediaScope.owner.isEmpty, let bridge {
+            bridge.media = MediaPlaybackController(manifest: manifest, assets: store, owner: mediaScope.owner,
+                                                    screen: mediaScope.screen, camera: homeAssistant, budget: bridge.videoBudget)
         }
         #endif
         events?.onPage = { [weak self] page in self?.load(path: page.path) }

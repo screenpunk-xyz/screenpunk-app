@@ -313,6 +313,7 @@ function createDashboardClient(options = {}) {
             async get() { const response = await sendRequest("navigation.get"); return response.value; }
         },
         media: {
+            async maxPlayers() { return (await sendRequest("runtime.onStatus")).value?.maxVideoPlayers ?? 0; },
             async supported() { return (await sendRequest("runtime.onStatus")).value?.media === 1; },
             describe(source) { return mediaRequest("describe", mediaSource(source)); },
             calendar(source, instant) {
@@ -325,6 +326,7 @@ function createDashboardClient(options = {}) {
             mount: mountMedia
         },
         cameras: {
+            async maxPlayers() { return (await sendRequest("runtime.onStatus")).value?.maxVideoPlayers ?? 3; },
             mount(element, source, onStatus = () => { }, presentation = {}) {
                 if (source.kind !== "homeAssistant" || source.connection !== "home" ||
                     !/^camera\.[a-z0-9_]+$/.test(source.entityId))

@@ -35,12 +35,15 @@ final class CameraPlaybackController {
     private weak var webView: WKWebView?
     private let resolver: any CameraStreamResolver
     private let revision: String
+    private let budget: VideoPlaybackBudget
     private var slots: [String: Slot] = [:]
     private var monitor: Task<Void, Never>?
     private var expandedId: String?
     private var backgroundObserver: NSObjectProtocol?
-    init(resolver: any CameraStreamResolver, revision: String) {
-        self.resolver = resolver; self.revision = revision
+    init(resolver: any CameraStreamResolver, revision: String, budget: VideoPlaybackBudget? = nil) {
+        self.resolver = resolver
+        self.revision = revision
+        self.budget = budget ?? VideoPlaybackBudget(limit: VideoPlaybackBudget.platformLimit)
     }
     func attach(_ webView: WKWebView) {
         self.webView = webView
@@ -66,7 +69,12 @@ final class CameraPlaybackController {
             }
         }
     }
-    func stopAll() { slots.values.forEach { $0.stop() }; slots.removeAll(); expandedId = nil }
+    func stopAll() {
+        slots.values.forEach { $0.stop() }
+        slots.removeAll()
+        expandedId = nil
+        budget.releaseAll(.cameras)
+    }
     func cancel() {
         stopAll(); monitor?.cancel(); monitor = nil
         if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
@@ -74,19 +82,29 @@ final class CameraPlaybackController {
     }
     func close(_ id: String) {
         slots.removeValue(forKey: id)?.stop()
+        budget.release(.cameras, id: id)
         if expandedId == id { expandedId = nil }
         layoutSlots()
     }
     private func layoutSlots() {
         guard let webView else { return }
-        for (id, slot) in slots {
-            slot.surface.isHidden = expandedId != nil && expandedId != id
-            if slot.surface.model.expanded != (expandedId == id) { slot.surface.model.expanded = expandedId == id }
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            slot.surface.frame = expandedId == id ? webView.bounds : slot.gridFrame
+        for (id, slot) in slots { layoutSlot(slot, id: id, viewport: webView.bounds) }
+    }
+
+    private func layoutSlot(_ slot: Slot, id: String, viewport: CGRect) {
+        let expanded = expandedId == id
+        let hidden = expandedId != nil && !expanded
+        if slot.surface.isHidden != hidden { slot.surface.isHidden = hidden }
+        if slot.surface.model.expanded != expanded { slot.surface.model.expanded = expanded }
+        let frame = expanded ? viewport : slot.gridFrame
+        if slot.surface.frame != frame {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            slot.surface.frame = frame
             CATransaction.commit()
         }
     }
+
     private func interact(_ action: String, id: String) {
         guard let slot = slots[id], slot.gallery else { return }
         switch action {
@@ -147,40 +165,38 @@ final class CameraPlaybackController {
 #else
         guard webView.window?.isVisible == true, !NSApplication.shared.isHidden else { close(id); return ["state": "stopped"] }
 #endif
+        let scale = webView.bounds.width / viewport
+        var frame = CGRect(x: x * scale, y: y * scale, width: w * scale, height: h * scale)
+        // Reject clipped rectangles before reserving or opening a decoder.
+        guard webView.bounds.insetBy(dx: -1, dy: -1).contains(frame) else { close(id); return ["state": "stopped"] }
+#if os(macOS)
+        if !webView.isFlipped { frame.origin.y = webView.bounds.height - frame.maxY }
+#endif
         if let old = slots[id], old.source != source { close(id) }
         let slot: Slot
         if let existing = slots[id] { slot = existing }
         else {
-            guard slots.count < 3 else { throw ConnectionFailure.sizeLimit }
+            try budget.reserve(.cameras, id: id)
             slot = Slot(source: source); slots[id] = slot
             webView.addSubview(slot.surface)
             slot.surface.model.action = { [weak self] action in self?.interact(action, id: id) }
             start(slot, id: id)
         }
         slot.heartbeat = Date()
-        slot.gallery = parameters["controls"] == "gallery"
+        let gallery = parameters["controls"] == "gallery"
+        if slot.gallery != gallery {
+            slot.gallery = gallery
+            slot.surface.setControlsVisible(gallery)
+            slot.layer.videoGravity = gallery ? .resizeAspectFill : .resizeAspect
+        }
         slot.order = Int(parameters["order"] ?? "0") ?? 0
-        slot.surface.model.label = String((parameters["label"] ?? "Camera").prefix(80))
-        slot.surface.setControlsVisible(slot.gallery)
-        slot.layer.videoGravity = slot.gallery ? .resizeAspectFill : .resizeAspect
-        let scale = webView.bounds.width / viewport
-        var frame = CGRect(x: x * scale, y: y * scale, width: w * scale, height: h * scale)
-        // Reject clipped rectangles: do not stretch a partly scrolled video over nearby controls.
-        guard webView.bounds.insetBy(dx: -1, dy: -1).contains(frame) else { close(id); return ["state": "stopped"] }
-#if os(macOS)
-        if !webView.isFlipped { frame.origin.y = webView.bounds.height - frame.maxY }
-#endif
+        let label = String((parameters["label"] ?? "Camera").prefix(80))
+        if slot.surface.model.label != label { slot.surface.model.label = label }
         slot.gridFrame = frame
-        layoutSlots()
+        layoutSlot(slot, id: id, viewport: webView.bounds)
         let now = Date().timeIntervalSinceReferenceDate
         if let player = slot.layer.player {
-            let time = player.currentTime()
-            if slot.videoOutput.hasNewPixelBuffer(forItemTime: time) {
-                var presentationTime = CMTime.invalid
-                if slot.videoOutput.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &presentationTime) != nil {
-                    slot.progress.observe(presentationTime: presentationTime.seconds, now: now)
-                }
-            }
+            slot.progress.sample(slot.videoOutput, at: player.currentTime(), now: now)
         }
         if slot.progress.timedOut(now: now, startedAt: slot.startedAt.timeIntervalSinceReferenceDate) {
             slot.failure = "device_offline"; slot.layer.player?.pause()
@@ -194,8 +210,10 @@ final class CameraPlaybackController {
             return ["state": "failed", "code": "device_offline"]
         }
         let state = slot.layer.isReadyForDisplay && slot.progress.isLive(now: now) ? "playing" : "loading"
-        slot.surface.model.state = state
-        return ["state": state]
+        if slot.surface.model.state != state { slot.surface.model.state = state }
+        var result = ["state": state]
+        if let frameTime = slot.progress.lastPresentationTime { result["frameTime"] = String(frameTime) }
+        return result
     }
 }
 
@@ -204,6 +222,14 @@ struct CameraPlaybackProgress {
     private(set) var lastPresentationTime: Double?
     private(set) var lastFrameAt: TimeInterval?
     private(set) var advances = 0
+    mutating func sample(_ output: AVPlayerItemVideoOutput, at time: CMTime, now: TimeInterval) {
+        guard output.hasNewPixelBuffer(forItemTime: time) else { return }
+        var presentationTime = CMTime.invalid
+        if output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &presentationTime) != nil {
+            observe(presentationTime: presentationTime.seconds, now: now)
+        }
+    }
+
     mutating func observe(presentationTime: Double, now: TimeInterval) {
         guard presentationTime.isFinite, presentationTime != lastPresentationTime else { return }
         if lastPresentationTime != nil { advances += 1 }

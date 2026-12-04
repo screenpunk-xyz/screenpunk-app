@@ -21,6 +21,8 @@ final class MediaPlaybackController {
         let isLive: Bool
         let recording: MediaUTCInterval?
         let loader: MediaAssetLoader?
+        let liveOutput: AVPlayerItemVideoOutput?
+        var liveProgress = CameraPlaybackProgress()
         let authorize: @MainActor () async throws -> Void
         var seekID = UUID()
 
@@ -30,6 +32,7 @@ final class MediaPlaybackController {
             self.isLive = isLive
             self.recording = recording
             self.loader = loader
+            liveOutput = isLive ? AVPlayerItemVideoOutput(pixelBufferAttributes: nil) : nil
             self.authorize = authorize
             surface.backgroundColor = .black
             surface.isUserInteractionEnabled = false
@@ -65,6 +68,7 @@ final class MediaPlaybackController {
     private let owner: String
     private let screen: String
     private let camera: (any CameraStreamResolver)?
+    private let budget: VideoPlaybackBudget
     private let grants = MediaGrantStore()
     private var slots: [String: Slot] = [:]
     private var openings: [String: UUID] = [:]
@@ -74,12 +78,13 @@ final class MediaPlaybackController {
     private var generation = UUID()
 
     init(manifest: DashboardManifest, assets: PackageAssetStore, owner: String, screen: String,
-         camera: (any CameraStreamResolver)?) {
+         camera: (any CameraStreamResolver)?, budget: VideoPlaybackBudget) {
         self.manifest = manifest
         self.assets = assets
         self.owner = owner
         self.screen = screen
         self.camera = camera
+        self.budget = budget
     }
 
     func attach(_ view: WKWebView) { webView = view }
@@ -89,6 +94,7 @@ final class MediaPlaybackController {
         for slot in slots.values { slot.close() }
         slots.removeAll()
         openings.removeAll()
+        budget.releaseAll(.media)
         providers.removeAll()
         recordingIDs.removeAll()
     }
@@ -203,12 +209,16 @@ final class MediaPlaybackController {
             try place(slot, body: body)
             return status(slot)
         }
-        guard slots.count + openings.count < 3 || slots[id] != nil, openings[id] == nil else {
-            throw MediaHistoryError.tooLarge
-        }
+        guard openings[id] == nil else { throw MediaHistoryError.superseded }
+        try budget.reserve(.media, id: id)
         let opening = UUID()
         openings[id] = opening
-        defer { if openings[id] == opening { openings.removeValue(forKey: id) } }
+        defer {
+            if openings[id] == opening {
+                openings.removeValue(forKey: id)
+                if slots[id] == nil { budget.release(.media, id: id) }
+            }
+        }
         let slot: Slot
         let item: AVPlayerItem
         if let asset, alias == nil, handle == nil {
@@ -248,6 +258,7 @@ final class MediaPlaybackController {
         try place(slot, body: body)
         slots[id]?.close()
         slots[id] = slot
+        if let output = slot.liveOutput { item.add(output) }
         slot.player.replaceCurrentItem(with: item)
         return status(slot)
     }
@@ -257,6 +268,7 @@ final class MediaPlaybackController {
         if method == "media.dispose" {
             openings[id] = nil
             slots.removeValue(forKey: id)?.close()
+            budget.release(.media, id: id)
             return [:]
         }
         guard let slot = slots[id] else { throw MediaHistoryError.invalidRequest }
@@ -297,6 +309,7 @@ final class MediaPlaybackController {
         } catch {
             if slots[id] === slot {
                 slots.removeValue(forKey: id)?.close()
+                if openings[id] == nil { budget.release(.media, id: id) }
             }
             throw error
         }
@@ -330,7 +343,17 @@ final class MediaPlaybackController {
             "seekable": ranges.map { ["start": $0.start.seconds, "end": $0.end.seconds] }
         ]
         if let failure = slot.loader?.failure, item?.status == .failed { state["code"] = failure.rawValue }
-        let position = slot.player.currentTime().seconds
+        let currentTime = slot.player.currentTime()
+        if let output = slot.liveOutput {
+            let now = Date().timeIntervalSinceReferenceDate
+            slot.liveProgress.sample(output, at: currentTime, now: now)
+            if state["state"] as? String == "playing",
+               !slot.surface.playerLayer.isReadyForDisplay || !slot.liveProgress.isLive(now: now) {
+                state["state"] = "buffering"
+            }
+            if let frameTime = slot.liveProgress.lastPresentationTime { state["frameTime"] = frameTime }
+        }
+        let position = currentTime.seconds
         if position.isFinite {
             state["position"] = position
             if let recording = slot.recording {

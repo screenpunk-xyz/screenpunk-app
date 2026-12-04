@@ -8,6 +8,7 @@ To verify the neutral path, change the history provider to `recordingService` an
 
 ## API v1
 
+- iPhone and iPad share a twelve-player limit across `screenpunk.media` and `screenpunk.cameras`. Use `await screenpunk.media.maxPlayers()` or `await screenpunk.cameras.maxPlayers()` to size the grid for the target runtime. Each visible mount uses one slot. Disposing it releases the slot. Live status is based on decoded frames, with `frameTime` available for diagnostics.
 - Ask `await screenpunk.media.supported()` before offering the feature. Older hosts can keep using `screenpunk.cameras` for live playback.
 - `describe(aliasOrAsset)` returns effective operations and the source time zone when configured.
 - `calendar(alias, instant)` returns the source-local day, its actual hours, and the time zone. Pass UTC Unix seconds. Repeated hours have distinct UTC starts.

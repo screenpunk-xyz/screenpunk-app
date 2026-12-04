@@ -22,7 +22,7 @@ function client() {
     onMessage(handler) { receive = handler; return () => {}; },
     send(request) {
       requests.push(request);
-      const value = request.method === "runtime.onStatus" ? { media: 1 } : { state: "paused", position: 3 };
+      const value = request.method === "runtime.onStatus" ? { media: 1, maxVideoPlayers: 12 } : { state: "paused", position: 3 };
       queueMicrotask(() => receive({ id: request.id, kind: "result", value }));
     }
   } });
@@ -32,6 +32,8 @@ function client() {
 test("media bridge only transmits aliases, clip handles, and explicit seek coordinates", async () => {
   const { dashboard, requests } = client();
   assert.equal(await dashboard.media.supported(), true);
+  assert.equal(await dashboard.media.maxPlayers(), 12);
+  assert.equal(await dashboard.cameras.maxPlayers(), 12);
   await dashboard.media.coverage("history", { from: 100, to: 200, cursor: 50 });
   await dashboard.media.calendar("history", 150);
   const item = {
