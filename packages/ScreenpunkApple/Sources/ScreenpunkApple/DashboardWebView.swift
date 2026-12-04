@@ -67,6 +67,7 @@ public extension EnvironmentValues {
 }
 
 public struct DashboardWebView: UIViewRepresentable {
+    @Environment(\.dashboardMediaScope) private var mediaScope
     @Environment(\.dashboardSnapshotRegistration) private var snapshotRegistration
     public var store: PackageAssetStore
     public var onReady: () -> Void
@@ -96,7 +97,7 @@ public struct DashboardWebView: UIViewRepresentable {
     }
 
     public func makeCoordinator() -> DashboardWebCoordinator {
-        DashboardWebCoordinator(store: store, homeAssistant: homeAssistant, publicReads: publicReads, rasterResources: rasterResources, screenData: screenData, customHTTP: customHTTP, revision: revision, catalogContext: catalogContext, connections: connections, settings: settings, active: active, onSettingsApplied: onSettingsApplied, onConnectionHealth: onConnectionHealth, onReady: onReady, onUnlinkHold: onUnlinkHold)
+        DashboardWebCoordinator(store: store, mediaScope: mediaScope, homeAssistant: homeAssistant, publicReads: publicReads, rasterResources: rasterResources, screenData: screenData, customHTTP: customHTTP, revision: revision, catalogContext: catalogContext, connections: connections, settings: settings, active: active, onSettingsApplied: onSettingsApplied, onConnectionHealth: onConnectionHealth, onReady: onReady, onUnlinkHold: onUnlinkHold)
     }
 
     public func makeUIView(context: Context) -> WKWebView {
@@ -166,6 +167,23 @@ public struct DashboardWebView: NSViewRepresentable {
 }
 #endif
 
+public struct DashboardMediaScope: Equatable {
+    public let owner: String
+    public let screen: String
+    public init(owner: String, screen: String) { self.owner = owner; self.screen = screen }
+}
+
+private struct DashboardMediaScopeKey: EnvironmentKey {
+    static let defaultValue: DashboardMediaScope? = nil
+}
+
+public extension EnvironmentValues {
+    var dashboardMediaScope: DashboardMediaScope? {
+        get { self[DashboardMediaScopeKey.self] }
+        set { self[DashboardMediaScopeKey.self] = newValue }
+    }
+}
+
 @MainActor
 public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     let handler: PackageSchemeHandler
@@ -185,7 +203,7 @@ public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUI
     private let catalogRevision: String
     private let catalogAssets: PackageAssetStore
 
-    init(store: PackageAssetStore, homeAssistant: HomeAssistantDeviceRuntime? = nil, publicReads: PublicReadRuntime? = nil, rasterResources: PublicRasterResources? = nil, screenData: (any ScreenDataProvider)? = nil, customHTTP: CustomHTTPDeviceRuntime? = nil, revision: String = "", catalogContext: CatalogPreviewContext? = nil, connections: ConnectionRuntime? = nil, settings: DeviceSettings = .init(), active: Bool = true, onSettingsApplied: @escaping (Bool) -> Void = { _ in }, onConnectionHealth: @escaping (Bool) -> Void = { _ in }, onReady: @escaping () -> Void = {}, onUnlinkHold: @escaping () -> Void) {
+    init(store: PackageAssetStore, mediaScope: DashboardMediaScope? = nil, homeAssistant: HomeAssistantDeviceRuntime? = nil, publicReads: PublicReadRuntime? = nil, rasterResources: PublicRasterResources? = nil, screenData: (any ScreenDataProvider)? = nil, customHTTP: CustomHTTPDeviceRuntime? = nil, revision: String = "", catalogContext: CatalogPreviewContext? = nil, connections: ConnectionRuntime? = nil, settings: DeviceSettings = .init(), active: Bool = true, onSettingsApplied: @escaping (Bool) -> Void = { _ in }, onConnectionHealth: @escaping (Bool) -> Void = { _ in }, onReady: @escaping () -> Void = {}, onUnlinkHold: @escaping () -> Void) {
         let rasterResources = rasterResources ?? PublicRasterResources()
         self.catalogContext = catalogContext
         catalogRevision = revision; catalogAssets = store
@@ -197,6 +215,7 @@ public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUI
             do {
                 let manifest = try JSONDecoder().decode(DashboardManifest.self, from: data)
                 try manifest.deviceBehavior?.validate()
+                try manifest.media?.validate(connections: manifest.connections)
                 let events = try DashboardEventRuntime(manifest: manifest, revision: revision, settings: settings,
                                                        homeAssistant: homeAssistant, connections: connections)
                 allowsAudioAutoplay = manifest.deviceBehavior?.allowsAudioAutoplay == true
@@ -206,6 +225,12 @@ public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUI
         self.bridge = HomeAssistantWebBridge(runtime: homeAssistant, connections: connections, navigation: events,
                                               revision: revision, publicReads: publicReads, resources: rasterResources, screenData: screenData, customHTTP: customHTTP, onHealth: onConnectionHealth)
         super.init()
+        #if os(iOS)
+        if let manifest = events?.manifest, let mediaScope, !mediaScope.owner.isEmpty {
+            bridge?.media = MediaPlaybackController(manifest: manifest, assets: store, owner: mediaScope.owner,
+                                                    screen: mediaScope.screen, camera: homeAssistant)
+        }
+        #endif
         events?.onPage = { [weak self] page in self?.load(path: page.path) }
         events?.onStatus = { [weak self] status in self?.bridge?.status(status) }
         events?.onHealth = onConnectionHealth

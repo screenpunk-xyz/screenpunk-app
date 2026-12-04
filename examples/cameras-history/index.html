@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cameras</title>
+  <link rel="stylesheet" href="cameras.css">
+  <script src="cameras.js" defer></script>
+</head>
+<body>
+  <main>
+    <div id="video" aria-label="Camera video"></div>
+    <div class="controls">
+      <button id="live" type="button">Live</button>
+      <button id="history" type="button">History</button>
+      <button id="pause" type="button" hidden>Pause</button>
+    </div>
+    <section id="browser" aria-label="Browse recordings" hidden>
+      <div class="controls">
+        <button type="button" id="previous" aria-label="Previous day">Previous</button>
+        <strong id="day"></strong>
+        <button type="button" id="next" aria-label="Next day">Next</button>
+        <button type="button" id="today">Today</button>
+      </div>
+      <label for="hours">Hour</label>
+      <select id="hours"></select>
+      <label for="timeline">Position in selected hour</label>
+      <div id="coverage" aria-hidden="true"></div>
+      <input id="timeline" type="range" min="0" max="3600" value="0" step="1">
+      <output id="time" for="timeline"></output>
+      <button type="button" id="next-recording" hidden>Next recording</button>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

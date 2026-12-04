@@ -1,0 +1,24 @@
+{
+  "connections": [
+    {
+      "alias": "home",
+      "required": false,
+      "cameraEntities": ["camera.example_one"]
+    }
+  ],
+  "media": {
+    "sources": [
+      {
+        "alias": "camera-live",
+        "provider": "homeAssistant",
+        "cameraEntity": "camera.example_one",
+        "operations": ["live"]
+      },
+      {
+        "alias": "camera-history",
+        "provider": "synology",
+        "operations": ["coverage", "recordings", "playback"]
+      }
+    ]
+  }
+}

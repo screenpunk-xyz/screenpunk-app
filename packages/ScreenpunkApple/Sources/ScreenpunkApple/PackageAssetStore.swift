@@ -24,6 +24,7 @@ public struct PackageAssetStore: Sendable, Equatable {
         let path = path.lowercased()
         if path.hasSuffix(".wav") { return "audio/wav" }
         if path.hasSuffix(".mp3") { return "audio/mpeg" }
+        if path.hasSuffix(".mp4") { return "video/mp4" }
         if path.hasSuffix(".m4a") { return "audio/mp4" }
         if path.hasSuffix(".aac") { return "audio/aac" }
         if path.hasSuffix(".aif") || path.hasSuffix(".aiff") { return "audio/aiff" }

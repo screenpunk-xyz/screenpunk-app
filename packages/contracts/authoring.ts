@@ -242,11 +242,47 @@ export function checkCustomHTTPManifest(content: string, previous?: string, supp
   }
 }
 
+const mediaProviders = new Set(["homeAssistant", "recordingService", "synology"]);
+const mediaOperations = new Set(["live", "coverage", "recordings", "playback"]);
+
+function validateMediaDeclaration(manifest: unknown): void {
+  if (!plainSchema(manifest) || !Object.hasOwn(manifest, "media")) return;
+  const { media, connections } = manifest;
+  if (!plainSchema(media) || Object.keys(media).some(key => key !== "sources") ||
+      !Array.isArray(media.sources) || media.sources.length < 1 || media.sources.length > 16) {
+    throw new Error("Invalid media sources");
+  }
+  const home = Array.isArray(connections) ? connections.find(candidate => plainSchema(candidate) && candidate.alias === "home") : undefined;
+  const permittedCameras: unknown[] = plainSchema(home) && Array.isArray(home.cameraEntities) ? home.cameraEntities : [];
+  const aliases = new Set<string>();
+  for (const source of media.sources) {
+    if (!plainSchema(source) || Object.keys(source).some(key => !["alias", "provider", "operations", "cameraEntity"].includes(key)) ||
+        typeof source.alias !== "string" || !/^[a-z0-9-]{1,48}$/.test(source.alias) || aliases.has(source.alias) ||
+        typeof source.provider !== "string" || !mediaProviders.has(source.provider) ||
+        !Array.isArray(source.operations) || source.operations.length === 0 ||
+        new Set(source.operations).size !== source.operations.length ||
+        source.operations.some(operation => typeof operation !== "string" || !mediaOperations.has(operation))) {
+      throw new Error("Invalid media source");
+    }
+    if (source.provider === "homeAssistant") {
+      if (source.operations.length !== 1 || source.operations[0] !== "live" ||
+          typeof source.cameraEntity !== "string" || !permittedCameras.includes(source.cameraEntity)) {
+        throw new Error("Media camera requires an existing live camera declaration");
+      }
+    } else if (source.cameraEntity != null || source.operations.includes("live")) {
+      throw new Error("Recording source cannot declare a live camera");
+    }
+    aliases.add(source.alias);
+  }
+}
+
 export function checkAuthoringManifestScreenData(content: string, previous?: string, supportsScreenData = true, supportsCustomHTTP = true, supportsCustomHTTPJSONPost = true): void {
   const read = (source: string) => {
     try { return validateManifestScreenData(source); } catch { return fail("invalid manifest or screenData declaration", "$.screen.files.manifest.json"); }
   };
   const current = read(content);
+  try { validateMediaDeclaration(JSON.parse(content)); }
+  catch { fail("invalid media declaration", "$.screen.files.manifest.json"); }
   if (current && !supportsScreenData && canonicalJSON(current) !== canonicalJSON((previous === undefined ? undefined : read(previous)) ?? null)) {
     fail("target runtime does not advertise screen data", "$.screen.files.manifest.json");
   }

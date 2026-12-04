@@ -775,6 +775,7 @@ import ScreenpunkLocalTransport
             try HomeAssistantDeviceVault().removeOwner(profile.permissionOwner)
             try GenericConnectionDeviceVault().removeOwner(profile.permissionOwner)
             try customHTTPVault.removeOwner(profile.permissionOwner)
+            try MediaGrantStore().removeOwner(profile.permissionOwner)
             try ScreenLibrary.deleteAccountScreens(accountID: intent.accountID, profile: profile)
         }
         if intent.profiles.isEmpty { try ScreenLibrary.deleteAccountScreens(accountID: intent.accountID, profile: nil) }
@@ -1716,7 +1717,11 @@ import ScreenpunkLocalTransport
     }
     func removeScreen(_ id: String) {
         guard !busy else { return }
-        do { try library?.remove(id); refreshScreen() }
+        do {
+            try MediaGrantStore().removeScreen(owner: permissionOwner, screen: id)
+            try library?.remove(id)
+            refreshScreen()
+        }
         catch { message = error.localizedDescription }
     }
     struct HomeAccessReview: Identifiable {

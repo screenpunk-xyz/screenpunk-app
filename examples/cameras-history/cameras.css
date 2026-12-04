@@ -1,0 +1,18 @@
+:root {
+  color-scheme: dark;
+  font: 1rem system-ui, sans-serif;
+  color: #f3f5f5;
+  background: #121619;
+}
+body { margin: 0; }
+main { max-width: 62rem; margin: 0 auto; padding: 0.8rem; }
+#video { height: min(42vh, 28rem); background: #000; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin: 0.65rem 0; }
+button, select { min-height: 44px; font: inherit; color: inherit; background: #253036; border: 1px solid #617279; border-radius: 0.5rem; padding: 0 0.65rem; }
+button[aria-pressed="true"] { background: #286153; border-color: #98dbc2; }
+button:disabled, select:disabled { opacity: 0.55; }
+label { display: block; margin: 0.65rem 0 0.25rem; }
+#coverage { display: flex; position: relative; height: 0.45rem; background: #39434a; border-radius: 0.25rem; overflow: hidden; }
+#coverage span { position: absolute; height: 100%; background: #79dfb9; }
+#timeline { width: 100%; margin: 0.6rem 0; accent-color: #79dfb9; }
+#time { display: block; font-variant-numeric: tabular-nums; margin: 0.35rem 0; }

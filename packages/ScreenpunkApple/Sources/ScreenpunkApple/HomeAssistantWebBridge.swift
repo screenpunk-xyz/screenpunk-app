@@ -11,6 +11,17 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
     private let connections: ConnectionRuntime?
     private let navigation: DashboardEventRuntime?
     private let revision: String
+    #if os(iOS)
+    var media: MediaPlaybackController?
+    private var mediaTasks: [String: Task<Void, Never>] = [:]
+    #endif
+    private var supportsMedia: Int {
+        #if os(iOS)
+        media == nil ? 0 : 1
+        #else
+        0
+        #endif
+    }
     private let cameras: CameraPlaybackController?
     private let publicReads: PublicReadRuntime?
     private let resources: PublicRasterResources?
@@ -46,6 +57,9 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
     func setActive(_ value: Bool) {
         guard active != value else { return }
         active = value
+        #if os(iOS)
+        if !value { resetMedia() }
+        #endif
         if !value { voiceTapAt = nil; googleTV.close(); googleTVADB.close(); cancelScreenData(); cancelCustomHTTP() }
         status(navigation?.status ?? [:])
     }
@@ -63,6 +77,9 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
         self.revision = revision; self.onHealth = onHealth
     }
     func attach(to webView: WKWebView) { self.webView = webView; cameras?.attach(webView); interactiveMaps.attach(webView)
+        #if os(iOS)
+        media?.attach(webView)
+        #endif
         interactiveMaps.onTap = { [weak self] id in
             guard let self, self.active else { return }
             self.webView?.callAsyncJavaScript(
@@ -73,6 +90,9 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
     func cancel() {
         voiceTapAt = nil; googleTV.close(); googleTVADB.close(); maps.cancel(); interactiveMaps.close()
         documentGeneration = UUID()
+        #if os(iOS)
+        resetMedia()
+        #endif
         cancelScreenData()
         cancelCustomHTTP()
         for task in publicTasks.values { task.cancel() }; publicTasks.removeAll(); resources?.clear()
@@ -81,9 +101,40 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
         for task in tasks.values { task.cancel() }; tasks.removeAll()
     }
 
+    #if os(iOS)
+    private func resetMedia() {
+        for task in mediaTasks.values { task.cancel() }
+        mediaTasks.removeAll()
+        media?.reset()
+    }
+
+    private func handleMedia(id: String, method: String, body: [String: Any]) {
+        guard let media else { reply(id: id, error: "unsupported"); return }
+        guard active else { reply(id: id, error: "permission_required"); return }
+        guard mediaTasks[id] == nil, mediaTasks.count < 24 else {
+            reply(id: id, error: "size_limit")
+            return
+        }
+        let generation = documentGeneration
+        mediaTasks[id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if current(generation), !Task.isCancelled { mediaTasks[id] = nil } }
+            do {
+                let result = try await media.request(method: method, body: body)
+                guard current(generation), active, !Task.isCancelled else { return }
+                reply(id: id, value: result)
+            } catch {
+                guard current(generation), active, !Task.isCancelled else { return }
+                reply(id: id, error: (error as? MediaHistoryError)?.rawValue ??
+                      (error as? ConnectionFailure)?.rawValue ?? "device_offline")
+            }
+        }
+    }
+    #endif
+
     func status(_ value: [String: Any]) {
         dispatch(["protocolVersion": 1, "id": "runtime-status", "kind": "event", "method": "runtime.onStatus",
-                  "value": ["active": active, "navigation": value, "homeAssistantTransport": "websocket-with-http", "homeAssistantServiceCalls": 1, "cameraPlayback": 1, "publicReadHTTP": 1, "publicPageText": publicReads?.allowsPageText == true ? 1 : 0, "customHTTP": customHTTP == nil ? 0 : 1, "customHTTPJSONPost": customHTTP == nil ? 0 : 1, "googleCalendar": 1, "appleMaps": 1, "appleMapsInteractive": 1, "appleMapsTap": 1, "appleMapsLocation": 1, "persistentState": 1, "persistentStateWritable": stateReadOnly ? 0 : 1, "screenData": screenData == nil ? 0 : 1, "googleTVRemote": 1, "googleTVVoice": 1, "googleTVDirectChannels": 1, "googleTVDirectPower": 1, "macIsRuntimeProxy": false]])
+                  "value": ["active": active, "navigation": value, "homeAssistantTransport": "websocket-with-http", "homeAssistantServiceCalls": 1, "cameraPlayback": 1, "media": supportsMedia, "publicReadHTTP": 1, "publicPageText": publicReads?.allowsPageText == true ? 1 : 0, "customHTTP": customHTTP == nil ? 0 : 1, "customHTTPJSONPost": customHTTP == nil ? 0 : 1, "googleCalendar": 1, "appleMaps": 1, "appleMapsInteractive": 1, "appleMapsTap": 1, "appleMapsLocation": 1, "persistentState": 1, "persistentStateWritable": stateReadOnly ? 0 : 1, "screenData": screenData == nil ? 0 : 1, "googleTVRemote": 1, "googleTVVoice": 1, "googleTVDirectChannels": 1, "googleTVDirectPower": 1, "macIsRuntimeProxy": false]])
     }
 
     deinit { let cameras = cameras; let interactiveMaps = interactiveMaps; Task { @MainActor in cameras?.cancel(); interactiveMaps.cancel() } }
@@ -103,10 +154,18 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
         guard body["protocolVersion"] as? Int == 1, body["kind"] as? String == "request" else {
             reply(id: id, error: isScreenData ? ScreenDataError.invalidRequest.rawValue : "validation_failed"); return
         }
+        if let method, method.hasPrefix("media.") {
+            #if os(iOS)
+            handleMedia(id: id, method: method, body: body)
+            #else
+            reply(id: id, error: "unsupported")
+            #endif
+            return
+        }
         switch method {
         case "runtime.ready": reply(id: id, value: NSNull())
         case "runtime.onStatus":
-            reply(id: id, value: ["publicReadHTTP": 1, "publicPageText": publicReads?.allowsPageText == true ? 1 : 0, "customHTTP": customHTTP == nil ? 0 : 1, "customHTTPJSONPost": customHTTP == nil ? 0 : 1, "appleMaps": 1, "appleMapsInteractive": 1, "appleMapsTap": 1, "appleMapsLocation": 1, "persistentState": 1, "persistentStateWritable": stateReadOnly ? 0 : 1, "screenData": screenData == nil ? 0 : 1]); status(navigation?.status ?? [:])
+            reply(id: id, value: ["media": supportsMedia, "publicReadHTTP": 1, "publicPageText": publicReads?.allowsPageText == true ? 1 : 0, "customHTTP": customHTTP == nil ? 0 : 1, "customHTTPJSONPost": customHTTP == nil ? 0 : 1, "appleMaps": 1, "appleMapsInteractive": 1, "appleMapsTap": 1, "appleMapsLocation": 1, "persistentState": 1, "persistentStateWritable": stateReadOnly ? 0 : 1, "screenData": screenData == nil ? 0 : 1]); status(navigation?.status ?? [:])
         case "navigation.get": reply(id: id, value: navigation?.status ?? ["pageId": "default"])
         case "navigation.open":
             guard let parameters = body["parameters"] as? [String: String], parameters.count == 1,
