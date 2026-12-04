@@ -115,9 +115,10 @@ public struct DashboardManifest: Codable, Sendable, Equatable {
     public var eventRules: [ManifestEventRule]?
     public var deviceBehavior: DeviceBehavior?
     public var screenData: ManifestScreenData?
+    public var media: MediaDeclaration?
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, dashboardId, name, revision, entrypoint, sdkVersion, digest, target, connections, files, pages, defaultPageId, eventRules, deviceBehavior, screenData
+        case schemaVersion, dashboardId, name, revision, entrypoint, sdkVersion, digest, target, connections, files, pages, defaultPageId, eventRules, deviceBehavior, screenData, media
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +140,7 @@ public struct DashboardManifest: Codable, Sendable, Equatable {
         defaultPageId = try values.decodeIfPresent(String.self, forKey: .defaultPageId)
         eventRules = try values.decodeIfPresent([ManifestEventRule].self, forKey: .eventRules)
         deviceBehavior = try values.decodeIfPresent(DeviceBehavior.self, forKey: .deviceBehavior)
+        media = values.contains(.media) ? try values.decode(MediaDeclaration.self, forKey: .media) : nil
         screenData = values.contains(.screenData) ? try values.decode(ManifestScreenData.self, forKey: .screenData) : nil
     }
 
@@ -157,7 +159,8 @@ public struct DashboardManifest: Codable, Sendable, Equatable {
         defaultPageId: String? = nil,
         eventRules: [ManifestEventRule]? = nil,
         deviceBehavior: DeviceBehavior? = nil,
-        screenData: ManifestScreenData? = nil
+        screenData: ManifestScreenData? = nil,
+        media: MediaDeclaration? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.dashboardId = dashboardId
@@ -174,5 +177,6 @@ public struct DashboardManifest: Codable, Sendable, Equatable {
         self.eventRules = eventRules
         self.deviceBehavior = deviceBehavior
         self.screenData = screenData
+        self.media = media
     }
 }

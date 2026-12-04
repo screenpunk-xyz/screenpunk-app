@@ -457,7 +457,7 @@ struct DeviceRootView: View {
 
     private var currentRecordingBackdropScope: RecordingBackdropScope {
         RecordingBackdropScope(owner: model.permissionOwner, accountID: model.cloud.localAccountID,
-                               rendererID: model.screen.map { $0.revision + model.publicReadSessionKey + model.screenDataRendererKey + model.customHTTPRendererKey },
+                               rendererID: model.screen.map { $0.revision + model.publicReadSessionKey + model.screenDataRendererKey + model.customHTTPRendererKey + model.permissionOwner },
                                temporaryActivationID: model.temporaryActivationID)
     }
 
@@ -543,6 +543,7 @@ struct DeviceRootView: View {
             let rendererID = screen.revision + model.publicReadSessionKey + model.screenDataRendererKey + model.customHTTPRendererKey
             DashboardRuntimeView(store: assets, homeAssistant: model.homeAssistant, customHTTP: model.customHTTP, publicReads: model.publicReads, screenData: model.screenDataProvider, revision: screen.revision, catalogContext: model.catalogPreviewContext, connectionCount: 1, screenName: screen.displayName,
                                  onMenu: { if swipeID == nil { model.openSettings() } })
+                .environment(\.dashboardMediaScope, DashboardMediaScope(owner: model.permissionOwner, screen: screen.id))
                 .environment(\.dashboardSnapshotRegistration, DashboardSnapshotRegistration(
                     source: dashboardSnapshot, rendererID: rendererID
                 ))
@@ -2233,6 +2234,7 @@ struct DeviceSettingsView: View {
                     sharedLink(.calendar)
                 }
                 if aliases.contains("googleTV") { sharedLink(.television) }
+                DeviceMediaAccessSettings(owner: owner, screen: saved.id, sources: manifest.media?.sources ?? [])
             }
             let customUses = model.customConnectionUses().filter { $0.screen.id == saved.id }
             if !customUses.isEmpty {

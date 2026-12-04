@@ -83,6 +83,7 @@ public enum AuthoringContract {
         let screenData = runtime.map { candidate in
             definition.screenData?.features.allSatisfy(candidate.features.contains) == true
         } ?? true
+        try MediaDeclaration.validateManifest(content)
         try ScreenDataContract.validateManifestDeclaration(content, previous: previous, supportsScreenData: screenData)
         try CustomHTTPDeclaration.validateManifest(content, previous: previous, supported: runtime?.features.contains(customHTTPFeature) ?? true,
             supportsJSONPost: runtime?.features.contains(customHTTPJSONPostFeature) ?? true)

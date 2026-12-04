@@ -8,7 +8,7 @@
 <key>NSCameraUsageDescription</key><string>Scan setup codes for your computer, Home Assistant, or credential helper. Codes are processed on this device.</string>
 <key>NSMicrophoneUsageDescription</key><string>Hold three fingers to speak instructions to your Screenpunk agent.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Screenpunk transcribes your instructions so your agent can create and change screens. Speech may be processed by Apple when on-device recognition is unavailable.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Find your computer during agent setup and connect to services you approve, such as Home Assistant and Google TV.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Find your computer during agent setup and connect to services you approve, such as Home Assistant, Google TV, and recording servers.</string>
 <key>NSBonjourServices</key><array><string>_ssh._tcp</string></array>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationPortraitUpsideDown</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

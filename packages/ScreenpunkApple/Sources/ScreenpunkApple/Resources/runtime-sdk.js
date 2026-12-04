@@ -79,6 +79,7 @@ function createDashboardClient(options = {}) {
     const rasterURLs = new Map();
     const publicRequestIDs = new Set();
     const cameraStops = new Set();
+    const mediaStops = new Set();
     const unsubscribeTransport = transport.onMessage((message) => {
         if (message.kind === "event") {
             if (message.method === "runtime.onStatus") {
@@ -176,12 +177,156 @@ function createDashboardClient(options = {}) {
             throw new BridgeClientError(error?.code === "render_timeout" ? "timeout" : "unavailable");
         }
     }
+    async function mediaRequest(method, fields) {
+        const response = await sendRequest(`media.${method}`, fields, 30000);
+        return response.value;
+    }
+    function mediaSource(input) {
+        if (typeof input === "string" && input.length > 0 && input.length <= 48)
+            return { source: input };
+        if (input && typeof input.asset === "string" && input.asset.length > 0 && input.asset.length <= 512)
+            return { asset: input.asset };
+        throw new BridgeClientError("validation_failed");
+    }
+    function mediaHistory(method, source, query = {}) {
+        const { from, to, cursor } = query;
+        if (typeof source !== "string" || !Number.isFinite(from) || !Number.isFinite(to) || to <= from ||
+            (cursor !== undefined && (!Number.isInteger(cursor) || cursor < 0)))
+            throw new BridgeClientError("validation_failed");
+        return mediaRequest(method, { ...mediaSource(source), from, to, ...(cursor === undefined ? {} : { cursor }) });
+    }
+    function mountMedia(element, source, options = {}) {
+        if (!element || typeof element.getBoundingClientRect !== "function")
+            throw new BridgeClientError("validation_failed");
+        const selected = mediaSource(source);
+        if (options.recordingId !== undefined && typeof options.recordingId !== "string")
+            throw new BridgeClientError("validation_failed");
+        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+        const hex = Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+        const player = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+        let closed = false, mounted = false, busy = false, wantsPlay = options.autoplay === true;
+        let current, wireState, updating;
+        const listeners = new Set();
+        if (typeof options.onState === "function")
+            listeners.add(options.onState);
+        function publish(value) {
+            const encoded = JSON.stringify(value);
+            if (encoded === wireState)
+                return;
+            wireState = encoded;
+            current = value;
+            for (const listener of listeners)
+                listener(value);
+        }
+        async function unmount() {
+            if (!mounted)
+                return;
+            mounted = false;
+            try { await mediaRequest("dispose", { player }); }
+            catch { }
+        }
+        async function refresh() {
+            if (closed || busy)
+                return;
+            busy = true;
+            try {
+                const rect = element.getBoundingClientRect();
+                if (!element.isConnected || document.hidden || rect.x < 0 || rect.y < 0 ||
+                    rect.width === 0 || rect.height === 0 || rect.right > innerWidth + 1 ||
+                    rect.bottom > innerHeight + 1 || getComputedStyle(element).visibility !== "visible") {
+                    await unmount();
+                    if (!closed) publish({ state: "stopped" });
+                    return;
+                }
+                const fresh = !mounted;
+                mounted = true;
+                const state = await mediaRequest("mount", {
+                    ...selected, player, ...(options.recordingId === undefined ? {} : { recordingId: options.recordingId }),
+                    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, viewportWidth: innerWidth }
+                });
+                if (closed || document.hidden) {
+                    await unmount();
+                    return;
+                }
+                const changedSession = current?.session !== state.session;
+                publish((fresh || changedSession) && wantsPlay ? await mediaRequest("play", { player }) : state);
+            } catch (error) {
+                await unmount();
+                if (!closed) publish({ state: "failed", code: error.code ?? "device_offline" });
+            } finally {
+                busy = false;
+            }
+        }
+        async function command(method, fields = {}) {
+            if (closed)
+                throw new BridgeClientError("validation_failed");
+            if (updating)
+                await updating;
+            if (!mounted)
+                await refresh();
+            if (!mounted)
+                throw new BridgeClientError(current?.code ?? "device_offline");
+            const state = await mediaRequest(method, { player, ...fields });
+            if (!closed) publish(state);
+            return state;
+        }
+        function schedule() {
+            if (!updating) {
+                updating = refresh().finally(() => { updating = undefined; });
+            }
+        }
+        const interval = setInterval(schedule, 500);
+        const onVisibility = schedule;
+        document.addEventListener("visibilitychange", onVisibility);
+        const disposePlayer = () => {
+            if (closed) return;
+            closed = true;
+            clearInterval(interval);
+            document.removeEventListener("visibilitychange", onVisibility);
+            mediaStops.delete(disposePlayer);
+            listeners.clear();
+            void unmount();
+        };
+        mediaStops.add(disposePlayer);
+        schedule();
+        return {
+            play() { wantsPlay = true; return command("play"); },
+            pause() { wantsPlay = false; return command("pause"); },
+            seek(target) {
+                if (!target || (Number.isFinite(target.seconds) === Number.isFinite(target.instant)))
+                    throw new BridgeClientError("validation_failed");
+                return command("seek", Number.isFinite(target.seconds) ? { seconds: target.seconds } : { instant: target.instant });
+            },
+            goLive() { wantsPlay = true; return command("goLive"); },
+            state() { return command("state"); },
+            onState(listener) {
+                listeners.add(listener);
+                if (current) listener(current);
+                return () => listeners.delete(listener);
+            },
+            dispose: disposePlayer
+        };
+    }
     return {
         navigation: {
             async open(pageId) { await sendRequest("navigation.open", { parameters: { pageId } }); },
             async get() { const response = await sendRequest("navigation.get"); return response.value; }
         },
+        media: {
+            async maxPlayers() { return (await sendRequest("runtime.onStatus")).value?.maxVideoPlayers ?? 0; },
+            async supported() { return (await sendRequest("runtime.onStatus")).value?.media === 1; },
+            describe(source) { return mediaRequest("describe", mediaSource(source)); },
+            calendar(source, instant) {
+                if (typeof source !== "string" || !Number.isFinite(instant))
+                    throw new BridgeClientError("validation_failed");
+                return mediaRequest("calendar", { ...mediaSource(source), instant });
+            },
+            coverage(source, query) { return mediaHistory("coverage", source, query); },
+            recordings(source, query) { return mediaHistory("recordings", source, query); },
+            mount: mountMedia
+        },
         cameras: {
+            async maxPlayers() { return (await sendRequest("runtime.onStatus")).value?.maxVideoPlayers ?? 3; },
             mount(element, source, onStatus = () => { }, presentation = {}) {
                 if (source.kind !== "homeAssistant" || source.connection !== "home" ||
                     !/^camera\.[a-z0-9_]+$/.test(source.entityId))
@@ -401,6 +546,8 @@ function createDashboardClient(options = {}) {
             publicRequestIDs.clear();
             rasterURLs.clear();
             for (const stop of cameraStops)
+                stop();
+            for (const stop of mediaStops)
                 stop();
             disposed = true;
             unsubscribeTransport();
