@@ -1690,6 +1690,33 @@ import ScreenpunkLocalTransport
         } catch { message = error.localizedDescription }
     }
 
+    func gallery(for saved: ScreenLibrary.Saved) -> ScreenLibrary.Gallery? {
+        guard let gallery = library?.state.galleries?[saved.id], gallery.revision == saved.revision else { return nil }
+        return gallery
+    }
+
+    func configureGallery(_ feeds: [GalleryFeed], screen: ScreenLibrary.Saved, owner: String) throws -> GalleryPreferences {
+        guard !owner.isEmpty, owner == permissionOwner, !accountOperationInProgress,
+              let library, self.screen?.id == screen.id, self.screen?.revision == screen.revision else {
+            throw DeviceError.message("This gallery is unavailable.")
+        }
+        let old = library.state.galleries?[screen.id]
+        let gallery = ScreenLibrary.Gallery(revision: screen.revision, feeds: feeds, preferences: old?.preferences ?? .init())
+        if old != gallery {
+            try library.setGallery(gallery, for: screen.id)
+            objectWillChange.send()
+        }
+        return gallery.preferences
+    }
+
+    func updateGallery(_ preferences: GalleryPreferences, saved: ScreenLibrary.Saved, owner: String) throws {
+        guard owner == permissionOwner, !owner.isEmpty, !accountOperationInProgress,
+              let library, var gallery = gallery(for: saved) else { throw DeviceError.message("This gallery is unavailable.") }
+        gallery.preferences = preferences
+        try library.setGallery(gallery, for: saved.id)
+        objectWillChange.send()
+    }
+
     func moveInstalledScreen(_ id: String, relativeTo anchorID: String, after: Bool, owner: String) throws {
         guard !needsAgentSetup, !accountOperationInProgress, let library,
               !owner.isEmpty, owner == permissionOwner else {

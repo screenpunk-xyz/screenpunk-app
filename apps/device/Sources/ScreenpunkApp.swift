@@ -540,14 +540,19 @@ struct DeviceRootView: View {
         } else if let screen = model.screen, let assets = model.assets {
             // The isolated WebView coordinator owns an immutable package and bridge scope.
             // A new local revision must create a new renderer, including on rollback/swipe.
+            let galleryOwner = model.permissionOwner
             let rendererID = screen.revision + model.publicReadSessionKey + model.screenDataRendererKey + model.customHTTPRendererKey
             DashboardRuntimeView(store: assets, homeAssistant: model.homeAssistant, customHTTP: model.customHTTP, publicReads: model.publicReads, screenData: model.screenDataProvider, revision: screen.revision, catalogContext: model.catalogPreviewContext, connectionCount: 1, screenName: screen.displayName,
                                  onMenu: { if swipeID == nil { model.openSettings() } })
+                .environment(\.galleryPreferences, model.gallery(for: screen)?.preferences ?? .init())
+                .environment(\.galleryConfiguration, { feeds in
+                    try model.configureGallery(feeds, screen: screen, owner: galleryOwner)
+                })
                 .environment(\.dashboardMediaScope, DashboardMediaScope(owner: model.permissionOwner, screen: screen.id))
                 .environment(\.dashboardSnapshotRegistration, DashboardSnapshotRegistration(
                     source: dashboardSnapshot, rendererID: rendererID
                 ))
-                .id(rendererID)
+                .id([galleryOwner, screen.id, rendererID])
                 .ignoresSafeArea()
         } else if model.allInstalledScreensHidden {
             Color.clear
@@ -2010,7 +2015,9 @@ struct DeviceSettingsView: View {
 
     private func screenSettingsRow(_ title: String, id: String, owner: String, route: ScreenSettingsRoute) -> some View {
         HStack {
-            screenReorderHandle(title, id: id, owner: owner)
+            reorderHandle(title, id: id, owner: owner, ids: model.installedScreens.map(\.id), prefix: "screen") { anchor, after in
+                moveInstalledScreen(id, to: anchor, after: after, owner: owner)
+            }
             Button {
                 path.append(route)
             } label: {
@@ -2033,22 +2040,22 @@ struct DeviceSettingsView: View {
             InstalledScreenRowAnchor(screenID: id, anchors: screenRowAnchors)
                 .allowsHitTesting(false)
         }
-        .overlay(alignment: dropGoesAfter(id) ? .bottom : .top) {
+        .overlay(alignment: dropGoesAfter(id, ids: model.installedScreens.map(\.id)) ? .bottom : .top) {
             if screenDropTarget == id {
                 Capsule().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false)
             }
         }
     }
 
-    @ViewBuilder private func screenReorderHandle(_ title: String, id: String, owner: String) -> some View {
-        let screens = model.installedScreens
-        let position = screens.firstIndex { $0.id == id }
+    @ViewBuilder private func reorderHandle(_ title: String, id: String, owner: String, ids: [String], prefix: String,
+                                          move: @escaping (String, Bool) -> Void) -> some View {
+        let position = ids.firstIndex(of: id)
         let handle = Image(systemName: "line.3.horizontal")
             .font(.body.weight(.semibold))
             .foregroundStyle(.secondary)
             .frame(width: 44, height: 44, alignment: .leading)
             .contentShape(Rectangle())
-        if !owner.isEmpty, !model.accountOperationInProgress, screens.count > 1, let position {
+        if !owner.isEmpty, !model.accountOperationInProgress, ids.count > 1, let position {
             handle
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -2058,26 +2065,26 @@ struct DeviceSettingsView: View {
                                 screenDrag = drag
                                 reorderError = nil
                             }
-                            screenDropTarget = dropTarget(near: value.location, excluding: id)
+                            screenDropTarget = dropTarget(near: value.location, excluding: id, ids: ids)
                         }
                         .onEnded { value in
                             let active = screenDrag == .init(screenID: id, owner: owner)
-                            let target = dropTarget(near: value.location, excluding: id)
-                            let after = target.map(dropGoesAfter) ?? false
+                            let target = dropTarget(near: value.location, excluding: id, ids: ids)
+                            let after = target.map { dropGoesAfter($0, ids: ids) } ?? false
                             clearScreenDrag()
-                            if active, let target { moveInstalledScreen(id, to: target, after: after, owner: owner) }
+                            if active, let target { move(target, after) }
                         }
                 )
                 .accessibilityElement()
                 .accessibilityLabel("Reorder " + title)
                 .accessibilityHint("Drag to reorder, or use the move actions.")
-                .accessibilityIdentifier("screen.reorder." + id)
+                .accessibilityIdentifier(prefix + ".reorder." + id)
                 .accessibilityActions {
                     if position > 0 {
-                        Button("Move up") { moveInstalledScreen(id, to: screens[position - 1].id, after: false, owner: owner) }
+                        Button("Move up") { move(ids[position - 1], false) }
                     }
-                    if position + 1 < screens.count {
-                        Button("Move down") { moveInstalledScreen(id, to: screens[position + 1].id, after: true, owner: owner) }
+                    if position + 1 < ids.count {
+                        Button("Move down") { move(ids[position + 1], true) }
                     }
                 }
         } else {
@@ -2090,18 +2097,18 @@ struct DeviceSettingsView: View {
         screenDropTarget = nil
     }
 
-    private func dropGoesAfter(_ targetID: String) -> Bool {
+    private func dropGoesAfter(_ targetID: String, ids: [String]) -> Bool {
         guard let sourceID = screenDrag?.screenID,
-              let source = model.installedScreens.firstIndex(where: { $0.id == sourceID }),
-              let target = model.installedScreens.firstIndex(where: { $0.id == targetID }) else { return false }
+              let source = ids.firstIndex(of: sourceID),
+              let target = ids.firstIndex(of: targetID) else { return false }
         return source < target
     }
 
-    private func dropTarget(near point: CGPoint, excluding source: String) -> String? {
-        model.installedScreens.first { screen in
-            guard screen.id != source, let frame = screenRowAnchors.frame(for: screen.id) else { return false }
+    private func dropTarget(near point: CGPoint, excluding source: String, ids: [String]) -> String? {
+        ids.first { id in
+            guard id != source, let frame = screenRowAnchors.frame(for: id) else { return false }
             return frame.insetBy(dx: -12, dy: -4).contains(point)
-        }?.id
+        }
     }
 
     private func moveInstalledScreen(_ id: String, to anchorID: String, after: Bool, owner: String) {
@@ -2201,6 +2208,14 @@ struct DeviceSettingsView: View {
                     Button("Restore previous version", action: model.rollback)
                 }
             }
+            if let gallery = model.gallery(for: saved) {
+                Section("Live cameras") {
+                    if gallery.feeds.count > 1 {
+                        NavigationLink("Reorder feeds") { feedOrder(saved, owner: owner) }
+                    }
+                    NavigationLink("Fullscreen toolbar") { galleryToolbar(saved, owner: owner) }
+                }
+            }
             if let linked { linkedScreenSettings(linked) }
             if let manifest {
                 if manifest.connections.contains(where: { $0.publicHTTP != nil }) {
@@ -2264,6 +2279,56 @@ struct DeviceSettingsView: View {
             HomeAccessReviewSheet(model: model, review: review)
         }
         .disabled(model.accountOperationInProgress)
+    }
+
+    private func feedOrder(_ saved: ScreenLibrary.Saved, owner: String) -> some View {
+        Form {
+            if let gallery = model.gallery(for: saved) {
+                let byID = Dictionary(uniqueKeysWithValues: gallery.feeds.map { ($0.id, $0) })
+                let selected = gallery.preferences.order.compactMap { byID[$0] }
+                let feeds = selected + gallery.feeds.filter { !gallery.preferences.order.contains($0.id) }
+                let ids = feeds.map(\.id)
+                if let reorderError { Text(reorderError).foregroundStyle(.red) }
+                ForEach(feeds) { feed in
+                    HStack {
+                        reorderHandle(feed.label, id: feed.id, owner: owner, ids: ids, prefix: "feed") { target, after in
+                            var order = ids.filter { $0 != feed.id }
+                            guard let index = order.firstIndex(of: target) else { return }
+                            order.insert(feed.id, at: index + (after ? 1 : 0))
+                            saveGallery(saved, owner: owner) { $0.order = order }
+                        }
+                        Text(feed.label)
+                    }
+                    .background { InstalledScreenRowAnchor(screenID: feed.id, anchors: screenRowAnchors).allowsHitTesting(false) }
+                    .overlay(alignment: dropGoesAfter(feed.id, ids: ids) ? .bottom : .top) {
+                        if screenDropTarget == feed.id { Capsule().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false) }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Reorder feeds")
+        .onDisappear { clearScreenDrag() }
+    }
+
+    private func galleryToolbar(_ saved: ScreenLibrary.Saved, owner: String) -> some View {
+        Form {
+            if let gallery = model.gallery(for: saved) {
+                Toggle("Refresh", isOn: Binding(get: { gallery.preferences.showRefresh },
+                    set: { value in saveGallery(saved, owner: owner) { $0.showRefresh = value } }))
+                if gallery.feeds.contains(where: \.history) {
+                    Toggle("History", isOn: Binding(get: { gallery.preferences.showHistory },
+                        set: { value in saveGallery(saved, owner: owner) { $0.showHistory = value } }))
+                }
+                if let reorderError { Text(reorderError).foregroundStyle(.red) }
+            }
+        }.navigationTitle("Fullscreen toolbar")
+    }
+
+    private func saveGallery(_ saved: ScreenLibrary.Saved, owner: String, change: (inout GalleryPreferences) -> Void) {
+        guard var prefs = model.gallery(for: saved)?.preferences else { return }
+        change(&prefs)
+        do { try model.updateGallery(prefs, saved: saved, owner: owner); reorderError = nil }
+        catch { reorderError = error.localizedDescription }
     }
 
     @ViewBuilder private func linkedScreenSettings(_ linked: DeviceModel.LinkedEditOptions) -> some View {

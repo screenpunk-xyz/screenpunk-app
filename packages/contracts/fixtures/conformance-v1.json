@@ -414,6 +414,31 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "label": {
+                  "type": "string",
+                  "maxBytes": 320,
+                  "maxLength": 320
+                },
+                "order": {
+                  "type": "string",
+                  "maxBytes": 32,
+                  "maxLength": 32
+                },
+                "controls": {
+                  "type": "string",
+                  "maxBytes": 16,
+                  "maxLength": 16
+                },
+                "showRefresh": {
+                  "type": "string",
+                  "maxBytes": 5,
+                  "maxLength": 5
+                },
+                "historySource": {
+                  "type": "string",
+                  "maxBytes": 48,
+                  "maxLength": 48
                 }
               },
               "required": [
@@ -437,6 +462,11 @@
                   "minLength": 1,
                   "maxLength": 128,
                   "maxBytes": 128
+                },
+                "frameTime": {
+                  "type": "string",
+                  "maxBytes": 64,
+                  "maxLength": 64
                 }
               },
               "required": [
@@ -450,7 +480,7 @@
               "cameraEntitiesGrant",
               "visibleElement"
             ],
-            "instructions": "Use screenpunk.cameras.mount(element,{kind:\"homeAssistant\",connection:\"home\",entityId:verifiedCameraEntity},onStatus). Native bridge source is encoded JSON and rect is encoded JSON {x,y,width,height,viewportWidth}, finite abs <=10000 with positive width/height/viewportWidth. Stop returned handle when removing element; never embed stream URLs."
+            "instructions": "Use screenpunk.cameras.mount(element,{kind:\"homeAssistant\",connection:\"home\",entityId:verifiedCameraEntity},onStatus). Native bridge source is encoded JSON and rect is encoded JSON {x,y,width,height,viewportWidth}, finite abs <=10000 with positive width/height/viewportWidth. Stop returned handle when removing element; never embed stream URLs. On iPhone and iPad use fourth argument {controls:\"gallery\",label,order,history:{source,onOpen}}. History is optional. Declare coverage, recordings and playback on the recording source alias. onOpen({camera,source,close}) presents a same-document history view while the host suspends live gallery feeds. Dispose the recording player and await close() to return to the selected camera. Mount sibling feed cards in default order so device settings can reorder whole cards and fullscreen navigation."
           },
           {
             "name": "cameraClose",
@@ -3092,13 +3122,13 @@
     "delivery": {
       "route": "fixture",
       "contractVersion": "1",
-      "snapshotDigest": "4385041e751b58721e836b1034cebfac3d7d2c8c736434ba9502cc7b0a08f6e0"
+      "snapshotDigest": "c2b71dde2dab1dbba4f1cc18989c2de36ad3b2cecaac55bcff08eddeb88ff385"
     }
   },
   "result": {
     "schemaVersion": 1,
     "requestID": "request-fixture",
-    "inputDigest": "4385041e751b58721e836b1034cebfac3d7d2c8c736434ba9502cc7b0a08f6e0",
+    "inputDigest": "c2b71dde2dab1dbba4f1cc18989c2de36ad3b2cecaac55bcff08eddeb88ff385",
     "baseRevision": "revision-fixture-1",
     "preferenceRevisions": {
       "pref-color": 1
@@ -3138,14 +3168,14 @@
     "schemaVersion": 1,
     "requestID": "request-fixture",
     "operationID": "operation-fixture",
-    "inputDigest": "4385041e751b58721e836b1034cebfac3d7d2c8c736434ba9502cc7b0a08f6e0",
+    "inputDigest": "c2b71dde2dab1dbba4f1cc18989c2de36ad3b2cecaac55bcff08eddeb88ff385",
     "status": "applied",
     "appliedAt": 1803600002000
   },
   "preferenceResult": {
     "schemaVersion": 1,
     "requestID": "request-fixture",
-    "inputDigest": "4385041e751b58721e836b1034cebfac3d7d2c8c736434ba9502cc7b0a08f6e0",
+    "inputDigest": "c2b71dde2dab1dbba4f1cc18989c2de36ad3b2cecaac55bcff08eddeb88ff385",
     "baseRevision": "revision-fixture-1",
     "preferenceRevisions": {
       "pref-color": 1
@@ -3243,7 +3273,7 @@
         "requestID"
       ],
       "value": "request-fixture\n",
-      "snapshotDigest": "b4c1bc5c0898b95735a045aa2b333e42ff1e00d9a9f827b3c20a02e69f9f00e1"
+      "snapshotDigest": "e0c911f9ea327c6030e0d0c89c9636f314fec73e7acba78b0a781bbac9d2b537"
     },
     {
       "name": "unknown-request-version",
@@ -3252,7 +3282,7 @@
         "schemaVersion"
       ],
       "value": 2,
-      "snapshotDigest": "4765d3fd67dbabfe8982dfb03ffeb425f817b37b7afbc05655749abae5dabfed"
+      "snapshotDigest": "83a98fe0030a4daa6e0b97b765e3540057ca78d464806fef94393e468a9353bb"
     },
     {
       "name": "unknown-field",
@@ -3262,7 +3292,7 @@
         "unexpected"
       ],
       "value": "no",
-      "snapshotDigest": "042e5ad503ab45fc2b4104e0ea16c9ec22eaf82d5f6ef9e5c44b2d88b6e8ef53"
+      "snapshotDigest": "7a51b822e0fe9cc70edb2bec91708d2c16b0d7e339f34f9d31888c199698c1fa"
     },
     {
       "name": "missing-required-nullable",
@@ -3272,7 +3302,7 @@
         "baseRevision"
       ],
       "remove": true,
-      "snapshotDigest": "458339fb56877dd08d8f627715a990a647cb87701621e4e2424bebe19783f1f9"
+      "snapshotDigest": "46858a6993e7359a7ea1e503df9c5123a650b4221b105716a2c01fc1079d8bc6"
     },
     {
       "name": "unsupported-runtime",
@@ -3283,7 +3313,7 @@
         0
       ],
       "value": "arbitrarySocket",
-      "snapshotDigest": "a55c884ffe20a6e8cf03e5ebb1486bdcfa19289b7d75eb9ebc12f4eccc78d3ce"
+      "snapshotDigest": "bfb98edf6ca9972f581fb0b49cda64754d0d82f1f9af34696c7a8df627c6103f"
     },
     {
       "name": "unknown-provider",
@@ -3294,7 +3324,7 @@
         "provider"
       ],
       "value": "invented",
-      "snapshotDigest": "dabad7a6461fb119dbd766d6e6698988c8cb214c88293ecb83679006fe32005f"
+      "snapshotDigest": "9c9a984d7e6844c8004906b447dfc853979a21f94a3afecc14042e554fdfaf3e"
     },
     {
       "name": "invalid-calendar-config-state",
@@ -3306,7 +3336,7 @@
         "state"
       ],
       "value": "ready",
-      "snapshotDigest": "6c1249fb4144250cfea272a96d8d0faa7ae611566405a7027559a07dcdb3d82d"
+      "snapshotDigest": "bfff8b847b72990ef8e57c0db87d33f5af7987d01c3c50463010e17934702f8f"
     },
     {
       "name": "future-capability",
@@ -3318,7 +3348,7 @@
         "observedAt"
       ],
       "value": 1803600000001,
-      "snapshotDigest": "bbd475876ce1c3b38738eef8015a3b4a0bc55558efacb4d4455a9b6e17f1d996"
+      "snapshotDigest": "a9c5cac62d945a7b7f8160e5e2e9154dd79043220572e9f71e4bbb52a58d7099"
     },
     {
       "name": "credential-shaped-capability-extra",
@@ -3329,7 +3359,7 @@
         "token"
       ],
       "value": "not-a-credential",
-      "snapshotDigest": "dc6efaafdc4a90bf1d09adabd48fbfbe172fb487f6d52c59b1fc2ef2ea8f4cf5"
+      "snapshotDigest": "faebdeb7d4ac7af2612f15b82cc49d6c32fab7e4f85bfe3f18fbd3607440673c"
     },
     {
       "name": "preference-target-mismatch",
@@ -3340,7 +3370,7 @@
         "targetID"
       ],
       "value": "other-profile",
-      "snapshotDigest": "273d285281347f69694e29027879201799344562cdfd8dbbca8b038e19c960cf"
+      "snapshotDigest": "8c3a3bd7083651cd5bf15c7249d8b9ae233319fa92aa80bb59774621781bc72a"
     },
     {
       "name": "preference-object-value",
@@ -3392,7 +3422,7 @@
         "constructor"
       ],
       "value": 123,
-      "snapshotDigest": "4975ec7b9a01c6425497ec6a7c6fa2b76b5958ffb14e483c412ca0d7e677d06d"
+      "snapshotDigest": "1ec32411d864b96d6c5d03b5f03464503f7ba32634da125ea32f47edbe19fa83"
     },
     {
       "name": "request-inherited-toString",
@@ -3402,7 +3432,7 @@
         "toString"
       ],
       "value": 123,
-      "snapshotDigest": "a1e110221a73c84df298f206f813d62e4ac40d8b8a17851d938f40ebcb486997"
+      "snapshotDigest": "44808e0aa3b81471ed5ca5df4db65ba26ea0f7a5ff756cf42e8eabadd473d2b3"
     },
     {
       "name": "request-inherited-prototype",
@@ -3412,7 +3442,7 @@
         "__proto__"
       ],
       "value": 123,
-      "snapshotDigest": "e66ef7153da3d6363136c51def7cfe4fcc4ef0d9f8a4dfa4fd0c8264d2abc0c8"
+      "snapshotDigest": "ffc7cbee9c34f8a18f271397f0c12584e2bdc32dc42b6e580045ddfeba09761a"
     },
     {
       "name": "result-input-mismatch",

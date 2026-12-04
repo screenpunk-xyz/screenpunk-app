@@ -39,6 +39,13 @@ final class CameraPlaybackController {
     private var slots: [String: Slot] = [:]
     private var monitor: Task<Void, Never>?
     private var expandedId: String?
+    private var history: (id: String, token: String)?
+    var onHistory: ((String, String) -> Void)?
+    func finishHistory(token: String, restore: Bool) {
+        guard let history, token == history.token else { return }
+        self.history = nil
+        expandedId = restore ? history.id : nil
+    }
     private var backgroundObserver: NSObjectProtocol?
     init(resolver: any CameraStreamResolver, revision: String, budget: VideoPlaybackBudget? = nil) {
         self.resolver = resolver
@@ -70,6 +77,7 @@ final class CameraPlaybackController {
         }
     }
     func stopAll() {
+        history = nil
         slots.values.forEach { $0.stop() }
         slots.removeAll()
         expandedId = nil
@@ -93,9 +101,18 @@ final class CameraPlaybackController {
 
     private func layoutSlot(_ slot: Slot, id: String, viewport: CGRect) {
         let expanded = expandedId == id
-        let hidden = expandedId != nil && !expanded
+        let hidden = expandedId.flatMap { slots[$0] } != nil && !expanded
+        #if os(iOS)
+        // Keep every decoder and rendering surface running under the fullscreen feed.
+        slot.surface.accessibilityElementsHidden = hidden
+        slot.surface.setExpanded(expanded)
+        if expanded, let parent = slot.surface.superview, parent.subviews.last !== slot.surface {
+            parent.bringSubviewToFront(slot.surface)
+        }
+        #else
         if slot.surface.isHidden != hidden { slot.surface.isHidden = hidden }
         if slot.surface.model.expanded != expanded { slot.surface.model.expanded = expanded }
+        #endif
         let frame = expanded ? viewport : slot.gridFrame
         if slot.surface.frame != frame {
             CATransaction.begin()
@@ -113,8 +130,17 @@ final class CameraPlaybackController {
             slot.progress = CameraPlaybackProgress(); slot.failure = nil; slot.stream = nil
             slot.startedAt = Date(); slot.surface.model.state = "loading"
             start(slot, id: id)
+        case "history":
+            guard expandedId == id, slot.surface.model.showHistory, let onHistory else { return }
+            let token = UUID().uuidString
+            stopAll()
+            history = (id, token)
+            onHistory(id, token)
+            return
         case "expand": expandedId = id
-        case "collapse": expandedId = nil
+        case "collapse":
+            guard expandedId == id else { return }
+            expandedId = nil
         case "next", "previous":
             guard expandedId == id else { return }
             let ids = slots.filter { $0.value.gallery }.sorted { $0.value.order < $1.value.order }.map(\.key)
@@ -149,6 +175,7 @@ final class CameraPlaybackController {
         guard let id = parameters["id"], id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else {
             throw ConnectionFailure.validationFailed
         }
+        if history != nil { return ["state": "stopped"] }
         if operation == "cameraClose" { close(id); return ["state": "stopped"] }
         guard operation == "cameraPresent", let webView,
               let data = parameters["source"]?.data(using: .utf8),
@@ -189,6 +216,10 @@ final class CameraPlaybackController {
             slot.surface.setControlsVisible(gallery)
             slot.layer.videoGravity = gallery ? .resizeAspectFill : .resizeAspect
         }
+        let refresh = parameters["showRefresh"] != "false"
+        let historyEnabled = parameters["historySource"] != nil
+        if slot.surface.model.showRefresh != refresh { slot.surface.model.showRefresh = refresh }
+        if slot.surface.model.showHistory != historyEnabled { slot.surface.model.showHistory = historyEnabled }
         slot.order = Int(parameters["order"] ?? "0") ?? 0
         let label = String((parameters["label"] ?? "Camera").prefix(80))
         if slot.surface.model.label != label { slot.surface.model.label = label }

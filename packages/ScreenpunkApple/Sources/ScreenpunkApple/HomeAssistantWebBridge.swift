@@ -12,6 +12,10 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
     private let navigation: DashboardEventRuntime?
     private let revision: String
     #if os(iOS)
+    func galleryChanged() {
+        dispatch(["protocolVersion": 1, "kind": "event", "id": "gallery-settings", "method": "gallery.changed"])
+    }
+    var configureGallery: GalleryConfiguration?
     var media: MediaPlaybackController?
     private var mediaTasks: [String: Task<Void, Never>] = [:]
     #endif
@@ -81,6 +85,10 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
     }
     func attach(to webView: WKWebView) { self.webView = webView; cameras?.attach(webView); interactiveMaps.attach(webView)
         #if os(iOS)
+        cameras?.onHistory = { [weak self] id, token in
+            self?.dispatch(["protocolVersion": 1, "kind": "event", "method": "gallery.history",
+                            "id": id, "value": token])
+        }
         media?.attach(webView)
         #endif
         interactiveMaps.onTap = { [weak self] id in
@@ -166,6 +174,33 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
             return
         }
         switch method {
+        #if os(iOS)
+        case "gallery.finishHistory":
+            guard let token = body["token"] as? String else { reply(id: id, error: "validation_failed"); return }
+            cameras?.finishHistory(token: token, restore: body["restore"] as? Bool == true)
+            reply(id: id, value: NSNull())
+        case "gallery.configure":
+            guard active, !stateReadOnly, let configureGallery, let manifest = navigation?.manifest,
+                  let rows = body["feeds"] as? [[String: String]], (1...16).contains(rows.count) else {
+                reply(id: id, error: "unsupported"); return
+            }
+            let sources = manifest.media?.sources ?? []
+            let feeds = rows.compactMap { row -> GalleryFeed? in
+                guard let key = row["id"], (1...512).contains(key.utf8.count),
+                      let label = row["label"], label.count <= 80 else { return nil }
+                let history = sources.contains { $0.alias == row["history"] &&
+                    Set([MediaOperation.coverage, .recordings, .playback]).isSubset(of: $0.operations) }
+                return GalleryFeed(id: key, label: label, history: history)
+            }
+            guard feeds.count == rows.count, Set(feeds.map(\.id)).count == feeds.count else {
+                reply(id: id, error: "validation_failed"); return
+            }
+            do {
+                let prefs = try configureGallery(feeds)
+                reply(id: id, value: ["order": prefs.order, "refresh": prefs.showRefresh,
+                                      "history": prefs.showHistory ? feeds.filter(\.history).map(\.id) : []])
+            } catch { reply(id: id, error: "device_offline") }
+        #endif
         case "runtime.ready": reply(id: id, value: NSNull())
         case "runtime.onStatus":
             reply(id: id, value: ["media": supportsMedia, "maxVideoPlayers": videoBudget.limit, "publicReadHTTP": 1, "publicPageText": publicReads?.allowsPageText == true ? 1 : 0, "customHTTP": customHTTP == nil ? 0 : 1, "customHTTPJSONPost": customHTTP == nil ? 0 : 1, "appleMaps": 1, "appleMapsInteractive": 1, "appleMapsTap": 1, "appleMapsLocation": 1, "persistentState": 1, "persistentStateWritable": stateReadOnly ? 0 : 1, "screenData": screenData == nil ? 0 : 1]); status(navigation?.status ?? [:])
@@ -362,7 +397,12 @@ final class HomeAssistantWebBridge: NSObject, WKScriptMessageHandler {
             }
             if !subscribe && alias == "home" && (operation == "cameraPresent" || operation == "cameraClose") {
                 guard alias == "home", let cameras else { reply(id: id, error: "permission_required"); return }
-                do { reply(id: id, value: try cameras.request(operation: operation, parameters: parameters)) }
+                var presentation = parameters
+                if let alias = presentation["historySource"],
+                   navigation?.manifest.media?.sources.contains(where: {
+                       $0.alias == alias && Set([MediaOperation.coverage, .recordings, .playback]).isSubset(of: $0.operations)
+                   }) != true { presentation.removeValue(forKey: "historySource") }
+                do { reply(id: id, value: try cameras.request(operation: operation, parameters: presentation)) }
                 catch { reply(id: id, error: (error as? ConnectionFailure)?.rawValue ?? "device_offline") }
                 return
             }

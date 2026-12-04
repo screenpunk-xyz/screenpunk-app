@@ -10,6 +10,8 @@ import AppKit
 final class CameraOverlayModel: ObservableObject {
     @Published var state = "loading"
     @Published var expanded = false
+    @Published var showHistory = false
+    @Published var showRefresh = true
     @Published var label = "Camera"
     var action: (String) -> Void = { _ in }
 }
@@ -66,7 +68,9 @@ private struct CameraOverlay: View {
         VStack {
             HStack {
                 Spacer()
+                #if !os(iOS)
                 if model.expanded { glassButton("arrow.down.right.and.arrow.up.left", label: "Collapse camera", action: "collapse") }
+                #endif
             }
             Spacer(minLength: 0)
             HStack(alignment: .center) {
@@ -76,7 +80,12 @@ private struct CameraOverlay: View {
                     .shadow(color: .black.opacity(0.4), radius: 8, y: 2)
                     .allowsHitTesting(false)
                 Spacer()
-                glassButton("arrow.clockwise", label: "Refresh \(model.label)", action: "refresh")
+                if model.expanded && model.showHistory {
+                    glassButton("clock.arrow.circlepath", label: "History for " + model.label, action: "history")
+                }
+                if !model.expanded || model.showRefresh {
+                    glassButton("arrow.clockwise", label: "Refresh \(model.label)", action: "refresh")
+                }
             }
         }.padding(16)
     }
@@ -84,7 +93,7 @@ private struct CameraOverlay: View {
         #if compiler(>=6.2)
         if #available(iOS 26, macOS 26, *) {
             Button { model.action(action) } label: {
-                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(.white)
                 .glassEffect(.regular.tint(.black.opacity(0.45)).interactive(), in: Circle())
                 .accessibilityLabel(label)
@@ -110,9 +119,49 @@ private struct CameraOverlay: View {
 final class CameraVideoSurface: UIView {
     let model = CameraOverlayModel()
     private var overlay: UIHostingController<CameraOverlay>?
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    init() { super.init(frame: .zero); clipsToBounds = true; isUserInteractionEnabled = false }
+    private lazy var minimize: UIButton = {
+        let button = UIButton(type: .system)
+        if #available(iOS 26, *) {
+            button.configuration = .glass()
+        } else {
+            button.configuration = .tinted()
+            button.configuration?.baseBackgroundColor = .darkGray
+        }
+        button.configuration?.cornerStyle = .capsule
+        button.configuration?.baseForegroundColor = .white
+        button.configuration?.image = UIImage(systemName: "arrow.down.right.and.arrow.up.left")
+        button.accessibilityLabel = "Minimize camera"
+        button.addAction(UIAction { [weak self] _ in self?.model.action("collapse") }, for: .touchUpInside)
+        return button
+    }()
+    func setExpanded(_ expanded: Bool) {
+        if model.expanded != expanded { model.expanded = expanded }
+        guard expanded || minimize.superview != nil else { return }
+        if expanded && minimize.superview == nil {
+            addSubview(minimize)
+            minimize.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                minimize.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
+                minimize.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 16),
+                minimize.widthAnchor.constraint(equalToConstant: 44),
+                minimize.heightAnchor.constraint(equalToConstant: 44)
+            ])
+        }
+        minimize.isHidden = !expanded
+    }
+    // AVPlayerLayer manages the video's geometry. Keep touch controls in a sibling view.
+    private final class VideoView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
+    private let video = VideoView()
+    var playerLayer: AVPlayerLayer { video.layer as! AVPlayerLayer }
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        video.isUserInteractionEnabled = false
+        addSubview(video)
+    }
     required init?(coder: NSCoder) { fatalError("Not supported") }
     func setControlsVisible(_ visible: Bool) {
         isUserInteractionEnabled = visible
@@ -124,7 +173,11 @@ final class CameraVideoSurface: UIView {
         overlay?.view.isHidden = !visible
         overlay?.view.frame = bounds
     }
-    override func layoutSubviews() { super.layoutSubviews(); overlay?.view.frame = bounds }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        video.frame = bounds
+        overlay?.view.frame = bounds
+    }
 }
 #else
 @MainActor
