@@ -487,6 +487,31 @@ export default {
                   ],
                   "additionalProperties": false
                 }
+              },
+              "label": {
+                "type": "string",
+                "maxBytes": 320,
+                "maxLength": 320
+              },
+              "order": {
+                "type": "string",
+                "maxBytes": 32,
+                "maxLength": 32
+              },
+              "controls": {
+                "type": "string",
+                "maxBytes": 16,
+                "maxLength": 16
+              },
+              "showRefresh": {
+                "type": "string",
+                "maxBytes": 5,
+                "maxLength": 5
+              },
+              "historySource": {
+                "type": "string",
+                "maxBytes": 48,
+                "maxLength": 48
               }
             },
             "required": [
@@ -510,6 +535,11 @@ export default {
                 "minLength": 1,
                 "maxLength": 128,
                 "maxBytes": 128
+              },
+              "frameTime": {
+                "type": "string",
+                "maxBytes": 64,
+                "maxLength": 64
               }
             },
             "required": [
@@ -523,7 +553,7 @@ export default {
             "cameraEntitiesGrant",
             "visibleElement"
           ],
-          "instructions": "Use screenpunk.cameras.mount(element,{kind:\"homeAssistant\",connection:\"home\",entityId:verifiedCameraEntity},onStatus). Native bridge source is encoded JSON and rect is encoded JSON {x,y,width,height,viewportWidth}, finite abs <=10000 with positive width/height/viewportWidth. Stop returned handle when removing element; never embed stream URLs."
+          "instructions": "Use screenpunk.cameras.mount(element,{kind:\"homeAssistant\",connection:\"home\",entityId:verifiedCameraEntity},onStatus). Native bridge source is encoded JSON and rect is encoded JSON {x,y,width,height,viewportWidth}, finite abs <=10000 with positive width/height/viewportWidth. Stop returned handle when removing element; never embed stream URLs. On iPhone and iPad use fourth argument {controls:\"gallery\",label,order,history:{source,onOpen}}. History is optional. Declare coverage, recordings and playback on the recording source alias. onOpen({camera,source,close}) presents a same-document history view while the host suspends live gallery feeds. Dispose the recording player and await close() to return to the selected camera. Mount sibling feed cards in default order so device settings can reorder whole cards and fullscreen navigation."
         },
         {
           "name": "cameraClose",

@@ -67,6 +67,8 @@ public extension EnvironmentValues {
 }
 
 public struct DashboardWebView: UIViewRepresentable {
+    @Environment(\.galleryPreferences) private var galleryPreferences
+    @Environment(\.galleryConfiguration) private var galleryConfiguration
     @Environment(\.dashboardMediaScope) private var mediaScope
     @Environment(\.dashboardSnapshotRegistration) private var snapshotRegistration
     public var store: PackageAssetStore
@@ -101,6 +103,7 @@ public struct DashboardWebView: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.configureGallery(galleryConfiguration)
         let view = context.coordinator.makeWebView()
         registerSnapshotView(view)
         return view
@@ -109,6 +112,7 @@ public struct DashboardWebView: UIViewRepresentable {
     public static func dismantleUIView(_ view: WKWebView, coordinator: DashboardWebCoordinator) { coordinator.stop() }
 
     public func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.updateGalleryPreferences(galleryPreferences)
         registerSnapshotView(uiView)
         context.coordinator.onUnlinkHold = onUnlinkHold
         context.coordinator.update(settings: settings, active: active, onSettingsApplied: onSettingsApplied)
@@ -163,6 +167,38 @@ public struct DashboardWebView: NSViewRepresentable {
     public func updateNSView(_ nsView: WKWebView, context: Context) {
         context.coordinator.onUnlinkHold = onUnlinkHold
         context.coordinator.update(settings: settings, active: active, onSettingsApplied: onSettingsApplied)
+    }
+}
+#endif
+
+/// Device-owned display preferences. Feed IDs identify mounts, never media URLs.
+public struct GalleryFeed: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let history: Bool
+}
+
+public struct GalleryPreferences: Codable, Equatable, Sendable {
+    public var order: [String] = []
+    public var showRefresh = true
+    public var showHistory = true
+    public init() {}
+}
+
+#if os(iOS)
+public typealias GalleryConfiguration = @MainActor ([GalleryFeed]) throws -> GalleryPreferences
+private struct GalleryPreferencesKey: EnvironmentKey { static let defaultValue = GalleryPreferences() }
+private struct GalleryConfigurationKey: EnvironmentKey {
+    static let defaultValue: GalleryConfiguration? = nil
+}
+public extension EnvironmentValues {
+    var galleryPreferences: GalleryPreferences {
+        get { self[GalleryPreferencesKey.self] }
+        set { self[GalleryPreferencesKey.self] = newValue }
+    }
+    var galleryConfiguration: GalleryConfiguration? {
+        get { self[GalleryConfigurationKey.self] }
+        set { self[GalleryConfigurationKey.self] = newValue }
     }
 }
 #endif
@@ -235,6 +271,16 @@ public final class DashboardWebCoordinator: NSObject, WKNavigationDelegate, WKUI
         events?.onStatus = { [weak self] status in self?.bridge?.status(status) }
         events?.onHealth = onConnectionHealth
     }
+
+    #if os(iOS)
+    private var lastGalleryPreferences = GalleryPreferences()
+    func updateGalleryPreferences(_ value: GalleryPreferences) {
+        guard value != lastGalleryPreferences else { return }
+        lastGalleryPreferences = value
+        bridge?.galleryChanged()
+    }
+    func configureGallery(_ configure: GalleryConfiguration?) { bridge?.configureGallery = configure }
+    #endif
 
     func update(settings: DeviceSettings, active: Bool, onSettingsApplied: @escaping (Bool) -> Void) {
         self.onSettingsApplied = onSettingsApplied

@@ -53,7 +53,12 @@ import ScreenpunkCore
         var credentialRegistration: CredentialRegistrationSource?
         var proposals: [CustomHTTPSetupProposal]
     }
-    struct State: Codable { var connectionSetupDrafts: [String: ConnectionSetupDraft]?; var screens: [Saved] = []; var selectedID: String?; var previous: Saved?; var lastRequest: String?; var pendingID: String?; var pendingScreenID: String?; var consumedID: String?; var cancelledRequests: [String]?; var cancelIntents: [String]?; var lastInstruction: String?; var keyboardDrafts: [String: String]?; var submissionKey: String?; var submissionText: String?; var submissionScreen: ScreenArtifact?; var requestDeadline: Double?; var authoring: AuthoringStoreState?; var linkedProfile: LocalProfileDescriptor?; var localRequestIDs: Set<String>?; var remoteRequestIDs: Set<String>?; var remoteApprovalScopes: [String: String]?; var bundledScreenSeeds: Set<String>?; var catalog: CatalogQueue?; var hiddenScreenIDs: Set<String>?; var onboarding: Onboarding?; var publicDataRevocations: Set<String>?; var screenDataGenerations: [String: String]?; var catalogScreenIDs: [String: Set<String>]?; var catalogLinks: [String: LinkedCatalogInstall]?; var catalogUnlinks: [LinkedCatalogInstall]?; var catalogLinkLibraryID: String?; var linkedEdits: [String: LinkedCatalogEdit]?; var linkedRollback: [String: Saved]?; var catalogForks: [String: CatalogForkPublication]?; var linkedConflictPins: [String: [String]]? }
+    struct Gallery: Codable, Equatable {
+        let revision: String
+        var feeds: [GalleryFeed]
+        var preferences: GalleryPreferences
+    }
+    struct State: Codable { var galleries: [String: Gallery]?; var connectionSetupDrafts: [String: ConnectionSetupDraft]?; var screens: [Saved] = []; var selectedID: String?; var previous: Saved?; var lastRequest: String?; var pendingID: String?; var pendingScreenID: String?; var consumedID: String?; var cancelledRequests: [String]?; var cancelIntents: [String]?; var lastInstruction: String?; var keyboardDrafts: [String: String]?; var submissionKey: String?; var submissionText: String?; var submissionScreen: ScreenArtifact?; var requestDeadline: Double?; var authoring: AuthoringStoreState?; var linkedProfile: LocalProfileDescriptor?; var localRequestIDs: Set<String>?; var remoteRequestIDs: Set<String>?; var remoteApprovalScopes: [String: String]?; var bundledScreenSeeds: Set<String>?; var catalog: CatalogQueue?; var hiddenScreenIDs: Set<String>?; var onboarding: Onboarding?; var publicDataRevocations: Set<String>?; var screenDataGenerations: [String: String]?; var catalogScreenIDs: [String: Set<String>]?; var catalogLinks: [String: LinkedCatalogInstall]?; var catalogUnlinks: [LinkedCatalogInstall]?; var catalogLinkLibraryID: String?; var linkedEdits: [String: LinkedCatalogEdit]?; var linkedRollback: [String: Saved]?; var catalogForks: [String: CatalogForkPublication]?; var linkedConflictPins: [String: [String]]? }
     private(set) var state = State()
     var onCatalogRevisionCommitted: (() -> Void)?
     var onCatalogLinksChanged: (() -> Void)?
@@ -966,6 +971,18 @@ import ScreenpunkCore
         clearTerminalDelivery(id, in: &next)
         try commit(next); pruneUnusedRevisions()
     }
+    func setGallery(_ gallery: Gallery, for id: String) throws {
+        guard state.screens.contains(where: { $0.id == id && $0.revision == gallery.revision }) else {
+            throw DeviceError.message("This screen has changed.")
+        }
+        guard state.galleries?[id] != gallery else { return }
+        var next = state
+        var galleries = next.galleries ?? [:]
+        galleries[id] = gallery
+        next.galleries = galleries
+        try commit(next, captureCatalog: false)
+    }
+
     func renameScreen(_ id: String, to name: String) throws {
         guard let index = state.screens.firstIndex(where: { $0.id == id }) else {
             throw DeviceError.message("This screen is no longer installed.")
@@ -1061,6 +1078,7 @@ import ScreenpunkCore
         next.screens.removeAll { $0.id == id }
         next.remoteApprovalScopes?.removeValue(forKey: id)
         detachCatalogLink(id, in: &next)
+        next.galleries?.removeValue(forKey: id)
         next.hiddenScreenIDs?.remove(id)
         if next.hiddenScreenIDs?.isEmpty == true { next.hiddenScreenIDs = nil }
         if next.selectedID == id {

@@ -80,9 +80,81 @@ function createDashboardClient(options = {}) {
     const publicRequestIDs = new Set();
     const cameraStops = new Set();
     const mediaStops = new Set();
+    const gallery = new Map();
+    let galleryVersion = 0, historySession, galleryActive = true;
+    function configureGallery() {
+        const version = ++galleryVersion;
+        queueMicrotask(async () => {
+            if (disposed || version !== galleryVersion || !gallery.size) return;
+            const feeds = [...gallery.values()].sort((a, b) => a.defaultOrder - b.defaultOrder);
+            try {
+                const response = await sendRequest("gallery.configure", {
+                    feeds: feeds.map(f => ({ id: f.key, label: f.label, history: f.history?.source ?? "" }))
+                });
+                if (version !== galleryVersion || disposed) return;
+                const prefs = response.value;
+                const preferred = new Map(prefs.order.map((key, i) => [key, i]));
+                const ordered = feeds.slice().sort((a, b) =>
+                    (preferred.get(a.key) ?? Infinity) - (preferred.get(b.key) ?? Infinity));
+                ordered.forEach((feed, index) => {
+                    feed.rank = preferred.size ? index : feed.defaultOrder;
+                    feed.refresh = prefs.refresh;
+                    feed.allowHistory = prefs.history.includes(feed.key);
+                });
+                if (preferred.size) orderGalleryTiles(ordered);
+            } catch { /* Hosts without gallery settings keep the authored presentation. */ }
+        });
+    }
+    // Move the whole feed card, including captions and camera-specific actions.
+    // Preserve unrelated siblings and leave ambiguous nested layouts as authored.
+    function orderGalleryTiles(feeds) {
+        if (feeds.length < 2 || feeds.some(f => !f.element.isConnected)) return;
+        let parent = feeds[0].element.parentElement;
+        while (parent && !feeds.every(f => parent.contains(f.element))) parent = parent.parentElement;
+        if (!parent) return;
+        const tiles = feeds.map(f => {
+            let tile = f.element;
+            while (tile && tile.parentElement !== parent) tile = tile.parentElement;
+            return tile;
+        });
+        if (tiles.includes(null) || new Set(tiles).size !== feeds.length) return;
+        const existing = [...parent.children].filter(child => tiles.includes(child));
+        if (existing.every((child, index) => child === tiles[index])) return;
+        const positions = existing.map(tile => {
+            const marker = document.createComment("camera");
+            parent.insertBefore(marker, tile);
+            return marker;
+        });
+        positions.forEach((marker, index) => marker.replaceWith(tiles[index]));
+    }
+    async function openHistory(id, token) {
+        const feed = gallery.get(id);
+        const session = { id, token };
+        historySession = session;
+        const close = async () => {
+            if (historySession !== session) return;
+            await sendRequest("gallery.finishHistory", { token, restore: gallery.has(id) });
+            if (historySession === session) {
+                historySession = undefined;
+                for (const f of gallery.values()) f.update();
+            }
+        };
+        session.close = close;
+        if (!feed?.allowHistory || !feed.history) { await close(); return; }
+        try {
+            await feed.history.onOpen({ camera: { ...feed.source }, source: feed.history.source, close });
+        } catch { await close(); }
+    }
     const unsubscribeTransport = transport.onMessage((message) => {
         if (message.kind === "event") {
+            if (message.method === "gallery.history") {
+                void openHistory(message.id, message.value).catch(() => {});
+                return;
+            }
+            if (message.method === "gallery.changed") { configureGallery(); return; }
             if (message.method === "runtime.onStatus") {
+                if (message.value?.active === true && !galleryActive) configureGallery();
+                if (typeof message.value?.active === "boolean") galleryActive = message.value.active;
                 for (const listener of statusListeners)
                     listener(message.value);
                 return;
@@ -340,8 +412,16 @@ function createDashboardClient(options = {}) {
                     active = false;
                     void sendRequest("connections.request", { alias: "home", operation: "cameraClose", parameters: { id: cameraId } }).catch(() => { });
                 };
+                const feed = presentation.controls === "gallery" ? {
+                    key: JSON.stringify([source.kind, source.connection, source.entityId]),
+                    label: String(presentation.label ?? "Camera").slice(0, 80),
+                    element, source: { ...source }, defaultOrder: presentation.order ?? 0,
+                    rank: presentation.order ?? 0, refresh: true, allowHistory: false,
+                    history: typeof presentation.history?.onOpen === "function" &&
+                        typeof presentation.history.source === "string" ? presentation.history : undefined
+                } : undefined;
                 const update = async () => {
-                    if (stopped || busy)
+                    if (stopped || busy || historySession)
                         return;
                     const rect = element.getBoundingClientRect();
                     const visible = element.isConnected && !document.hidden && rect.width > 0 && rect.height > 0 &&
@@ -357,7 +437,9 @@ function createDashboardClient(options = {}) {
                     try {
                         const response = await sendRequest("connections.request", { alias: "home", operation: "cameraPresent", parameters: {
                                 id: cameraId, source: encodedSource,
-                                controls: presentation.controls === "gallery" ? "gallery" : "", label: (presentation.label ?? "Camera").slice(0, 80), order: String(presentation.order ?? 0),
+                                controls: presentation.controls === "gallery" ? "gallery" : "", label: (presentation.label ?? "Camera").slice(0, 80), order: String(feed?.rank ?? presentation.order ?? 0),
+                                showRefresh: String(feed?.refresh ?? true),
+                                ...(feed?.allowHistory && feed.history ? { historySource: feed.history.source } : {}),
                                 rect: JSON.stringify({ x: rect.x, y: rect.y, width: rect.width, height: rect.height, viewportWidth: innerWidth })
                             } });
                         if (!stopped)
@@ -385,7 +467,14 @@ function createDashboardClient(options = {}) {
                     close();
                     document.removeEventListener("visibilitychange", onVisibility);
                     cameraStops.delete(stop);
+                    if (gallery.delete(cameraId)) configureGallery();
+                    if (historySession?.id === cameraId) void historySession.close().catch(() => {});
                 };
+                if (feed) {
+                    feed.update = update;
+                    gallery.set(cameraId, feed);
+                    configureGallery();
+                }
                 cameraStops.add(stop);
                 void update();
                 return { stop, retry() { close(); void update(); } };

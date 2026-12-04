@@ -1,10 +1,34 @@
 import Foundation
 import XCTest
+import ScreenpunkApple
 @testable import DeviceAuthoring
 
 final class ScreenLibraryOnboardingTests: XCTestCase {
     private func directory() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("screenpunk-onboarding-" + UUID().uuidString)
+    }
+
+    @MainActor func testGallerySettingsSurviveReopenAndStayWithInstalledScreen() throws {
+        let root = directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScreenLibrary(accountID: "owner", rootDirectory: root)
+        try library.installStarterScreensIfNeeded(StarterScreens.templates())
+        let saved = try XCTUnwrap(library.state.screens.first)
+        let other = try XCTUnwrap(library.state.screens.last)
+        let feeds = try JSONDecoder().decode([GalleryFeed].self, from: Data(
+            #"[{"id":"a","label":"First","history":false},{"id":"b","label":"Second","history":true}]"#.utf8))
+        var prefs = GalleryPreferences()
+        XCTAssertTrue(prefs.order.isEmpty)
+        prefs.order = ["b", "a"]
+        prefs.showRefresh = false
+        let gallery = ScreenLibrary.Gallery(revision: saved.revision, feeds: feeds, preferences: prefs)
+        try library.setGallery(gallery, for: saved.id)
+
+        let reopened = try ScreenLibrary(accountID: "owner", rootDirectory: root)
+        XCTAssertEqual(reopened.state.galleries?[saved.id], gallery)
+        XCTAssertNil(reopened.state.galleries?[other.id])
+        XCTAssertThrowsError(try reopened.setGallery(.init(revision: "old", feeds: feeds, preferences: prefs), for: saved.id))
+        XCTAssertEqual(reopened.state.galleries?[saved.id], gallery)
     }
 
     @MainActor func testNewGuidePersistsAcrossSeedingNavigationAndGalleryDismissal() throws {
