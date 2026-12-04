@@ -168,7 +168,8 @@ final class CameraVideoSurface: UIView {
         if visible && overlay == nil {
             let host = UIHostingController(rootView: CameraOverlay(model: model))
             host.view.backgroundColor = .clear
-            addSubview(host.view); overlay = host
+            insertSubview(host.view, aboveSubview: video)
+            overlay = host
         }
         overlay?.view.isHidden = !visible
         overlay?.view.frame = bounds

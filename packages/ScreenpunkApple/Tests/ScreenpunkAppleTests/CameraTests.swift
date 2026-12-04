@@ -1,4 +1,7 @@
 import XCTest
+#if os(iOS)
+import UIKit
+#endif
 import AVFoundation
 import CryptoKit
 import CoreVideo
@@ -6,6 +9,20 @@ import ScreenpunkCore
 @testable import ScreenpunkApple
 
 final class CameraTests: XCTestCase {
+    #if os(iOS)
+    @MainActor func testRestoredFullscreenButtonReceivesTouchesAboveNewOverlay() throws {
+        let surface = CameraVideoSurface()
+        surface.frame = CGRect(x: 0, y: 0, width: 768, height: 1024)
+        surface.setExpanded(true)
+        surface.setControlsVisible(true)
+        surface.layoutIfNeeded()
+        let button = try XCTUnwrap(surface.subviews.compactMap { $0 as? UIButton }.first)
+        let point = CGPoint(x: button.frame.minX + 4, y: button.frame.midY)
+        let hit = try XCTUnwrap(surface.hitTest(point, with: nil))
+        XCTAssertTrue(hit === button || hit.isDescendant(of: button))
+    }
+    #endif
+
     func testCarouselWrapsInBothDirections() {
         XCTAssertEqual(CameraGalleryNavigation.next(index: 2, count: 3, direction: 1), 0)
         XCTAssertEqual(CameraGalleryNavigation.next(index: 0, count: 3, direction: -1), 2)
