@@ -205,9 +205,18 @@ final class CameraPlaybackController {
         else {
             try budget.reserve(.cameras, id: id)
             slot = Slot(source: source); slots[id] = slot
+            #if os(iOS)
+            if let expandedId, expandedId != id, let foreground = slots[expandedId]?.surface {
+                webView.insertSubview(slot.surface, belowSubview: foreground)
+            } else {
+                webView.addSubview(slot.surface)
+            }
+            #else
             webView.addSubview(slot.surface)
+            #endif
             slot.surface.model.action = { [weak self] action in self?.interact(action, id: id) }
             start(slot, id: id)
+            if expandedId == id { layoutSlots() }
         }
         slot.heartbeat = Date()
         let gallery = parameters["controls"] == "gallery"
