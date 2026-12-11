@@ -47,6 +47,10 @@ struct DeviceBillingSettings: View {
                     ForEach(notices) { notice in
                         DismissibleMessage(notice.text, onDismiss: { billing.dismissNotice(id: notice.id, cloud: device.cloud) }).id(notice.id)
                     }
+                    if billing.offersStoreSync(for: device.cloud) {
+                        Button("Sync with App Store") { Task { await billing.restore(cloud: device.cloud, sync: true) } }
+                            .disabled(busy || billing.loading)
+                    }
                 }
             }
             legalSection

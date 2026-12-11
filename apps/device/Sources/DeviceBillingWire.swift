@@ -17,7 +17,7 @@ enum DeviceTestCheckout {
     }
 
     enum Outcome: String {
-        case allowed, allowedAfterRefresh, cancelled, staleSession, refreshFailed, unverified, bundleMismatch
+        case allowed, allowedAfterRefresh, allowedAfterSync, cancelled, staleSession, refreshFailed, unverified, bundleMismatch
         case production, xcode, unsupportedEnvironment
     }
 
@@ -40,6 +40,7 @@ enum DeviceTestCheckout {
         installedBundleID: String?,
         loadApp: () async throws -> Evidence,
         refreshApp: () async throws -> Evidence,
+        syncStore: () async throws -> Void,
         sessionIsCurrent: () -> Bool
     ) async -> Outcome {
         func interruption(_ error: Error? = nil) -> Outcome? {
@@ -59,28 +60,69 @@ enum DeviceTestCheckout {
         if let interrupted = interruption() { return interrupted }
 
         let evidence: Evidence
-        let refreshed: Bool
+        let success: Outcome
         if let shared, case .verified = shared {
             evidence = shared
-            refreshed = false
+            success = .allowed
         } else {
             // StoreKit may prompt for authentication. Only explicit checkout calls this check.
             do {
                 evidence = try await refreshApp()
-                refreshed = true
+                success = .allowedAfterRefresh
             } catch {
-                return interruption(error) ?? .refreshFailed
+                if let interrupted = interruption(error) { return interrupted }
+                // A stale App Store session can prevent even the explicit refresh.
+                // Sync only on this user-confirmed checkout, then read signed evidence
+                // once more. Sync itself never authorizes a purchase.
+                do {
+                    try await syncStore()
+                    if let interrupted = interruption() { return interrupted }
+                    evidence = try await loadApp()
+                    success = .allowedAfterSync
+                } catch {
+                    return interruption(error) ?? .refreshFailed
+                }
             }
         }
         if let interrupted = interruption() { return interrupted }
         guard case .verified(let environment, let bundleID) = evidence else { return .unverified }
         guard bundleID == installedBundleID else { return .bundleMismatch }
         switch environment {
-        case .sandbox: return refreshed ? .allowedAfterRefresh : .allowed
+        case .sandbox: return success
         case .production: return .production
         case .xcode: return .xcode
         default: return .unsupportedEnvironment
         }
+    }
+}
+
+/// Scope one restore pass to the current wallet. StoreKit can replay a previous
+/// user's purchases alongside the current user's, in either order.
+struct DeviceRestoreSelection {
+    let owner: UUID
+    let annual: String
+    let credits: String?
+    private var selected = Set<UInt64>()
+    private(set) var sawUnmatchedAnnual = false
+    private(set) var hasCurrentAnnual = false
+
+    init(owner: UUID, annual: String, credits: String?) {
+        self.owner = owner
+        self.annual = annual
+        self.credits = credits
+    }
+
+    mutating func select(id: UInt64, product: String, token: UUID?, unfinished: Bool) -> Bool {
+        guard product == annual || (unfinished && product == credits) else { return false }
+        guard token == owner else {
+            if product == annual { sawUnmatchedAnnual = true }
+            return false
+        }
+        // Only currentEntitlements establishes a current subscription. An
+        // unfinished item can be expired or a consumable. Count an entitlement
+        // even when its transaction was already delivered in the first pass.
+        if !unfinished && product == annual { hasCurrentAnnual = true }
+        return selected.insert(id).inserted
     }
 }
 
@@ -356,6 +398,38 @@ struct DeviceBillingOperationJournal {
         guard !ownerRetired(owner), let record = preferences.dictionary(forKey: key(owner: owner, transactionID: transactionID)) else { return false }
         rememberOwner(owner, key: key(owner: owner, transactionID: transactionID))
         return operationID.map { id in record.values.contains { ($0 as? String) == id } } ?? true
+    }
+
+    // Apple can sign the same transaction again after expiry. Proofs have
+    // separate idempotency keys, but fulfillment belongs to one transaction ID.
+    @MainActor
+    func confirmedFulfillment(
+        owner: String, transactionID: String,
+        current: () -> Bool,
+        lookup: (String) async throws -> DeviceBillingOperationResponse
+    ) async -> String? {
+        guard !ownerRetired(owner),
+              let record = preferences.dictionary(forKey: key(owner: owner, transactionID: transactionID)) as? [String: String]
+        else { return nil }
+        let ids = Set(record.values.filter(DeviceBillingOperationResponse.Operation.validID))
+        for id in ids.sorted() {
+            guard current(), !Task.isCancelled, !ownerRetired(owner) else { return nil }
+            guard let reply = try? await lookup(id), reply.schema_version == 1,
+                  reply.operation.operation_id == id, reply.operation.safeToFinish else { continue }
+            guard current(), !Task.isCancelled,
+                  contains(owner: owner, transactionID: transactionID, operationID: id) else { return nil }
+            return id
+        }
+        return nil
+    }
+
+    func clearFinished(owner: String, transactionID: String, confirmedID: String) {
+        guard contains(owner: owner, transactionID: transactionID, operationID: confirmedID) else { return }
+        let recordKey = key(owner: owner, transactionID: transactionID)
+        preferences.removeObject(forKey: recordKey)
+        var owners = preferences.dictionary(forKey: ownersKey) as? [String: String] ?? [:]
+        owners.removeValue(forKey: recordKey)
+        preferences.set(owners, forKey: ownersKey)
     }
 
     func record(id: String, owner: String, transactionID: String, proofDigest: String) {

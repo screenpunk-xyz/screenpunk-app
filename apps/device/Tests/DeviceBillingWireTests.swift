@@ -5,6 +5,95 @@ import XCTest
 
 final class DeviceBillingWireTests: XCTestCase {
 
+    func testRestoreFiltersOtherAccountsInEitherOrderAndDeduplicatesOwnedPurchases() {
+        let owner = UUID(), previous = UUID()
+        for tokens in [[previous, owner], [owner, previous]] {
+            var selection = DeviceRestoreSelection(owner: owner, annual: "annual", credits: "credits")
+            for token in tokens {
+                XCTAssertEqual(selection.select(id: 1, product: "annual", token: token, unfinished: true), token == owner)
+            }
+            XCTAssertFalse(selection.select(id: 1, product: "annual", token: owner, unfinished: false))
+            XCTAssertTrue(selection.hasCurrentAnnual)
+            XCTAssertTrue(selection.sawUnmatchedAnnual)
+        }
+    }
+
+    func testRestoreIsScopedToTheCurrentWalletAndKnownProducts() {
+        let owner = UUID(), next = UUID()
+        var selection = DeviceRestoreSelection(owner: next, annual: "annual", credits: "credits")
+        XCTAssertFalse(selection.select(id: 1, product: "other", token: owner, unfinished: true))
+        XCTAssertFalse(selection.sawUnmatchedAnnual)
+        XCTAssertFalse(selection.select(id: 2, product: "annual", token: nil, unfinished: false))
+        XCTAssertFalse(selection.select(id: 3, product: "annual", token: owner, unfinished: false))
+        XCTAssertFalse(selection.select(id: 4, product: "credits", token: next, unfinished: false))
+        XCTAssertFalse(selection.hasCurrentAnnual)
+        XCTAssertTrue(selection.sawUnmatchedAnnual)
+        XCTAssertTrue(selection.select(id: 5, product: "credits", token: next, unfinished: true))
+        XCTAssertTrue(selection.select(id: 6, product: "annual", token: next, unfinished: false))
+    }
+
+    func testUnfinishedPurchasesCannotHideSyncForMissingPro() {
+        let owner = UUID()
+        var selection = DeviceRestoreSelection(owner: owner, annual: "annual", credits: "credits")
+        XCTAssertFalse(selection.select(id: 1, product: "credits", token: UUID(), unfinished: true))
+        XCTAssertFalse(selection.sawUnmatchedAnnual)
+        XCTAssertTrue(selection.select(id: 2, product: "credits", token: owner, unfinished: true))
+        XCTAssertTrue(selection.select(id: 3, product: "annual", token: owner, unfinished: true))
+        XCTAssertFalse(selection.hasCurrentAnnual)
+        XCTAssertFalse(selection.select(id: 3, product: "annual", token: owner, unfinished: false))
+        XCTAssertTrue(selection.hasCurrentAnnual)
+    }
+
+    func testMismatchedAnnualCheckoutCannotConsumeCredits() {
+        let owner = UUID()
+        var selection = DeviceRestoreSelection(owner: owner, annual: "annual", credits: nil)
+        XCTAssertFalse(selection.select(id: 1, product: "credits", token: owner, unfinished: true))
+        XCTAssertFalse(selection.hasCurrentAnnual)
+    }
+
+    @MainActor func testReissuedProofCanFindEarlierDeliveryForExactOwnerAndTransaction() async throws {
+        let suite = "screenpunk-expired-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let journal = DeviceBillingOperationJournal(preferences: defaults)
+        journal.record(id: "a_rejected", owner: "me", transactionID: "1", proofDigest: "replay")
+        journal.record(id: "b_delivered", owner: "me", transactionID: "1", proofDigest: "original")
+        journal.record(id: "other", owner: "other", transactionID: "1", proofDigest: "original")
+        journal.record(id: "renewal", owner: "me", transactionID: "2", proofDigest: "next")
+        var checks = [String]()
+        let id = await journal.confirmedFulfillment(owner: "me", transactionID: "1", current: { true }) { id in
+            checks.append(id)
+            return .init(schema_version: 1, operation: .init(operation_id: id,
+                status: id == "b_delivered" ? .fulfilled : .rejected, safe_to_finish: id == "b_delivered"))
+        }
+        XCTAssertEqual(checks, ["a_rejected", "b_delivered"])
+        XCTAssertEqual(id, "b_delivered")
+        journal.clearFinished(owner: "me", transactionID: "1", confirmedID: try XCTUnwrap(id))
+        XCTAssertFalse(journal.contains(owner: "me", transactionID: "1"))
+        XCTAssertTrue(journal.contains(owner: "me", transactionID: "2"))
+        XCTAssertTrue(journal.contains(owner: "other", transactionID: "1"))
+    }
+
+    @MainActor func testExpiredProofFailsClosedOnRejectedUnsafeMismatchedOrStaleReply() async throws {
+        let suite = "screenpunk-expired-invalid-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let journal = DeviceBillingOperationJournal(preferences: defaults)
+        journal.record(id: "expected", owner: "me", transactionID: "1", proofDigest: "original")
+        for reason in ["rejected", "unsafe", "wrongID", "stale", "badSchema", "offline", "cleared"] {
+            var current = true
+            let id = await journal.confirmedFulfillment(owner: "me", transactionID: "1", current: { current }) { id in
+                if reason == "offline" { throw AppUnavailable() }
+                if reason == "stale" { current = false }
+                if reason == "cleared" { journal.clear(owner: "me", transactionID: "1", proofDigest: "original") }
+                return .init(schema_version: reason == "badSchema" ? 2 : 1, operation: .init(
+                    operation_id: reason == "wrongID" ? "different" : id,
+                    status: reason == "rejected" ? .rejected : .fulfilled, safe_to_finish: reason != "unsafe"))
+            }
+            XCTAssertNil(id, reason)
+        }
+    }
+
     private let bundleID = "xyz.screenpunk.ios"
     private struct AppUnavailable: Error {}
 
@@ -19,7 +108,7 @@ final class DeviceBillingWireTests: XCTestCase {
             let outcome = await DeviceTestCheckout.check(
                 installedBundleID: bundleID, loadApp: { evidence },
                 refreshApp: { XCTFail("A verified transaction must not be refreshed"); return .unverified },
-                sessionIsCurrent: { true }
+                syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
             )
             XCTAssertEqual(outcome, expected)
         }
@@ -42,7 +131,7 @@ final class DeviceBillingWireTests: XCTestCase {
                         if sharedWasUnavailable { throw AppUnavailable() }
                         return .unverified
                     },
-                    refreshApp: { refreshes += 1; return evidence }, sessionIsCurrent: { true }
+                    refreshApp: { refreshes += 1; return evidence }, syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
                 )
                 XCTAssertEqual(outcome, expected)
                 XCTAssertEqual(refreshes, 1)
@@ -51,10 +140,56 @@ final class DeviceBillingWireTests: XCTestCase {
         var refreshes = 0
         let failure = await DeviceTestCheckout.check(
             installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
-            refreshApp: { refreshes += 1; throw AppUnavailable() }, sessionIsCurrent: { true }
+            refreshApp: { refreshes += 1; throw AppUnavailable() }, syncStore: { throw AppUnavailable() }, sessionIsCurrent: { true }
         )
         XCTAssertEqual(failure, .refreshFailed)
         XCTAssertEqual(refreshes, 1)
+    }
+
+    @MainActor func testCheckoutRequiresFreshSignedSandboxEvidenceAfterSync() async {
+        let cases: [(DeviceTestCheckout.Evidence, DeviceTestCheckout.Outcome)] = [
+            (.verified(environment: .sandbox, bundleID: bundleID), .allowedAfterSync),
+            (.verified(environment: .sandbox, bundleID: "xyz.other"), .bundleMismatch),
+            (.verified(environment: .production, bundleID: bundleID), .production),
+            (.verified(environment: .xcode, bundleID: bundleID), .xcode),
+            (.unverified, .unverified),
+        ]
+        for (evidence, expected) in cases {
+            var steps: [String] = []
+            let result = await DeviceTestCheckout.check(
+                installedBundleID: bundleID,
+                loadApp: {
+                    steps.append("read")
+                    if steps.count == 1 { throw AppUnavailable() }
+                    return evidence
+                },
+                refreshApp: { steps.append("refresh"); throw AppUnavailable() },
+                syncStore: { steps.append("sync") }, sessionIsCurrent: { true }
+            )
+            XCTAssertEqual(steps, ["read", "refresh", "sync", "read"])
+            XCTAssertEqual(result, expected)
+        }
+    }
+
+    @MainActor func testCheckoutStopsOnSyncCancellationStaleSessionOrFailedRead() async {
+        for expected in [DeviceTestCheckout.Outcome.cancelled, .staleSession, .refreshFailed] {
+            var current = true
+            var reads = 0
+            var syncs = 0
+            let result = await DeviceTestCheckout.check(
+                installedBundleID: bundleID,
+                loadApp: { reads += 1; throw AppUnavailable() },
+                refreshApp: { throw AppUnavailable() },
+                syncStore: {
+                    syncs += 1
+                    if expected == .cancelled { throw StoreKitError.userCancelled }
+                    if expected == .staleSession { current = false }
+                }, sessionIsCurrent: { current }
+            )
+            XCTAssertEqual(result, expected)
+            XCTAssertEqual(syncs, 1)
+            XCTAssertEqual(reads, expected == .refreshFailed ? 2 : 1)
+        }
     }
 
     @MainActor func testTestCheckoutCancelsWithoutRetryingOrAcceptingLateSuccess() async {
@@ -68,14 +203,14 @@ final class DeviceBillingWireTests: XCTestCase {
             let outcome = await DeviceTestCheckout.check(
                 installedBundleID: bundleID, loadApp: { throw error },
                 refreshApp: { XCTFail("A cancelled retrieval must not be refreshed"); return .unverified },
-                sessionIsCurrent: { true }
+                syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
             )
             XCTAssertEqual(outcome, .cancelled)
         }
 
         let cancelledRefresh = await DeviceTestCheckout.check(
             installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
-            refreshApp: { throw StoreKitError.userCancelled }, sessionIsCurrent: { true }
+            refreshApp: { throw StoreKitError.userCancelled }, syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
         )
         XCTAssertEqual(cancelledRefresh, .cancelled)
 
@@ -87,7 +222,7 @@ final class DeviceBillingWireTests: XCTestCase {
                     withUnsafeCurrentTask { $0?.cancel() }
                     return .verified(environment: .sandbox, bundleID: bundleID)
                 },
-                sessionIsCurrent: { true }
+                syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
             )
         }.value
         XCTAssertEqual(cancelledTask, .cancelled)
@@ -99,7 +234,7 @@ final class DeviceBillingWireTests: XCTestCase {
             installedBundleID: bundleID,
             loadApp: { await Task.yield(); currentSession = false; throw AppUnavailable() },
             refreshApp: { XCTFail("A stale checkout must not prompt"); return .unverified },
-            sessionIsCurrent: { currentSession }
+            syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { currentSession }
         )
         XCTAssertEqual(staleLoad, .staleSession)
 
@@ -111,7 +246,7 @@ final class DeviceBillingWireTests: XCTestCase {
                 currentSession = false
                 return .verified(environment: .sandbox, bundleID: bundleID)
             },
-            sessionIsCurrent: { currentSession }
+            syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { currentSession }
         )
         XCTAssertEqual(staleRefresh, .staleSession)
     }

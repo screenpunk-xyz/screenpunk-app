@@ -142,6 +142,7 @@ final class DeviceBillingStore: ObservableObject {
             get { restorePresentation.message?.text }
             set { if newValue != restoreNotice { restorePresentation.update(newValue) } }
         }
+        var offersStoreSync = false
         var subscriptionDate: SubscriptionDate?
         var storeLookupFailed = false
         var backupAccess: DeviceBackupAccess = .unknown
@@ -262,6 +263,11 @@ final class DeviceBillingStore: ObservableObject {
                                            routeChangeBlocked: false, canRetry: false, canCancelRequest: false)
         context?.restorePresentation.dismiss(id: id, busy: false, requestPending: false,
                                             routeChangeBlocked: false, canRetry: false, canCancelRequest: false)
+    }
+    func offersStoreSync(for cloud: CloudClient) -> Bool {
+        guard let current = currentContext(cloud) else { return false }
+        return current.offersStoreSync && current.restorePresentation.presentedMessage != nil
+            && current.snapshot?.financial?.proActive == false
     }
     func subscriptionDate(for cloud: CloudClient) -> SubscriptionDate? {
         currentContext(cloud)?.subscriptionDate
@@ -458,9 +464,10 @@ final class DeviceBillingStore: ObservableObject {
         await refreshBackupAccess(cloud: cloud, invalidated: true)
     }
 
+
     /// Reconcile only StoreKit transactions awaiting delivery at a discrete lifecycle or user action.
     @discardableResult
-    func recover(cloud: CloudClient, restoring: Bool = false, operationID: String? = nil) async -> Bool {
+    func recover(cloud: CloudClient, operationID: String? = nil) async -> Bool {
         guard let session = currentSession(cloud) else { return false }
         var handled = Set<UInt64>()
         var matched = false
@@ -472,14 +479,14 @@ final class DeviceBillingStore: ObservableObject {
                       tracks(transaction, session: session, operationID: operationID) else { continue }
             }
             matched = true
-            await deliver(verification, cloud: cloud, finishOnSuccess: true, explicit: restoring)
+            await deliver(verification, cloud: cloud, finishOnSuccess: true, explicit: false)
         }
         for await verification in Transaction.currentEntitlements {
             guard isCurrent(cloud, session), !Task.isCancelled else { return matched }
             guard case .verified(let transaction) = verification, !handled.contains(transaction.id),
-                  restoring || tracks(transaction, session: session, operationID: operationID) else { continue }
+                  tracks(transaction, session: session, operationID: operationID) else { continue }
             matched = true
-            await deliver(verification, cloud: cloud, finishOnSuccess: false, explicit: restoring)
+            await deliver(verification, cloud: cloud, finishOnSuccess: false, explicit: false)
         }
         return matched
     }
@@ -505,6 +512,7 @@ final class DeviceBillingStore: ObservableObject {
             installedBundleID: Bundle.main.bundleIdentifier,
             loadApp: { try await .init(AppTransaction.shared) },
             refreshApp: { try await .init(AppTransaction.refresh()) },
+            syncStore: { try await AppStore.sync() },
             sessionIsCurrent: { self.isCurrent(cloud, session) }
         )
         let logger = Logger(subsystem: "xyz.screenpunk.ios", category: "Billing")
@@ -512,19 +520,19 @@ final class DeviceBillingStore: ObservableObject {
         guard isCurrent(cloud, session), !Task.isCancelled else { return }
         let verificationNotice: String?
         switch checkout {
-        case .allowed, .allowedAfterRefresh:
+        case .allowed, .allowedAfterRefresh, .allowedAfterSync:
             verificationNotice = nil
         case .cancelled, .staleSession:
             return
         case .refreshFailed:
-            verificationNotice = "The App Store couldn’t verify this app right now. Try the purchase again."
+            verificationNotice = "The App Store couldn’t verify Screenpunk. Check the Apple Account used for Media & Purchases and try again."
         case .unverified, .bundleMismatch:
             verificationNotice = "The App Store couldn’t verify this copy of Screenpunk."
         case .production, .xcode, .unsupportedEnvironment:
             verificationNotice = "Test purchases are available in Apple’s sandbox environment."
         }
         if let verificationNotice {
-            currentNotice("\(verificationNotice) (\(checkout.rawValue))", cloud: cloud, session: session)
+            currentNotice(verificationNotice, cloud: cloud, session: session)
             return
         }
         do {
@@ -566,6 +574,13 @@ final class DeviceBillingStore: ObservableObject {
                         context?.backupUpgrade.abandonPurchase()
                     }
                 }
+                // A purchase can return a previous owner's transaction. Look for
+                // our own current subscription without charging again or taking it over.
+                if offer.kind == .proAnnual, case .verified(let transaction) = verification,
+                   transaction.productID == offer.product.id, transaction.appAccountToken != offer.accountToken {
+                    await restoreCurrentAccount(cloud: cloud, session: session, sync: false, checkoutMismatch: true)
+                    return
+                }
                 await deliver(verification, cloud: cloud, finishOnSuccess: true, explicit: true)
             case .pending:
                 if offer.kind == .proAnnual {
@@ -585,35 +600,76 @@ final class DeviceBillingStore: ObservableObject {
         }
     }
 
-    /// Only triggered by Restore Purchases, which can prompt for the Apple Account.
-    func restore(cloud: CloudClient) async {
-        guard !working, !loading, let session = currentSession(cloud), snapshot(for: cloud)?.canVerify == true else { return }
+    /// A local restore does not prompt for the last Apple Account's password.
+    /// Only the separate Sync action asks StoreKit to authenticate.
+    func restore(cloud: CloudClient, sync: Bool = false) async {
+        guard !working, !loading, let session = currentSession(cloud), snapshot(for: cloud)?.canVerify == true,
+              !sync || offersStoreSync(for: cloud) else { return }
         working = true
-        let previousNotice = context?.notice
-        context?.restoreNotice = nil
         defer { working = false }
+        await restoreCurrentAccount(cloud: cloud, session: session, sync: sync, checkoutMismatch: false)
+    }
+
+    private func restoreCurrentAccount(cloud: CloudClient, session: Session, sync: Bool, checkoutMismatch: Bool) async {
+        context?.notice = nil
+        context?.restoreNotice = nil
+        context?.offersStoreSync = false
+        let latest: DeviceBillingSnapshot
         do {
-            try await AppStore.sync()
-        } catch StoreKitError.userCancelled {
-            return
+            latest = try await backend.read(cloud: cloud, authorization: session.authorization)
         } catch {
-            guard isCurrent(cloud, session), !Task.isCancelled else { return }
-            context?.restoreNotice = "The App Store couldn’t restore purchases. Try again later."
+            currentNotice("Couldn’t check your Screenpunk plan. Try again when connected.", cloud: cloud, session: session)
             return
         }
         guard isCurrent(cloud, session), !Task.isCancelled else { return }
-        await recover(cloud: cloud, restoring: true)
-        guard isCurrent(cloud, session), !Task.isCancelled, context?.notice == previousNotice else { return }
-        do {
-            let value = try await backend.read(cloud: cloud, authorization: session.authorization)
-            guard isCurrent(cloud, session), !Task.isCancelled else { return }
-            apply(value)
-            context?.restoreNotice = value.financial == nil
-                ? "Couldn’t check your Screenpunk balance after restoring. Refresh billing to try again."
-                : "Your Screenpunk account is up to date."
-        } catch {
-            guard isCurrent(cloud, session), !Task.isCancelled else { return }
-            context?.restoreNotice = "Couldn’t check your Screenpunk balance after restoring. Refresh billing to try again."
+        apply(latest)
+        guard latest.canVerify, let apple = latest.apple, let annual = apple.proAnnualProductID,
+              snapshot(for: cloud)?.apple == apple, latest.financial != nil else {
+            context?.restoreNotice = "Couldn’t check this account’s purchases. Refresh Plan and try again."
+            return
+        }
+        if snapshot(for: cloud)?.financial?.proActive == true {
+            context?.restoreNotice = "Pro is already active on this Screenpunk account."
+            return
+        }
+
+        if sync {
+            do { try await AppStore.sync() }
+            catch StoreKitError.userCancelled { return }
+            catch {
+                currentNotice("The App Store couldn’t sync purchases. Check the Apple Account used for purchases.", cloud: cloud, session: session)
+                return
+            }
+        }
+        func valid() -> Bool {
+            isCurrent(cloud, session) && !Task.isCancelled && snapshot(for: cloud)?.apple == apple
+        }
+        guard valid() else { return }
+        var selection = DeviceRestoreSelection(owner: apple.accountToken, annual: annual,
+                                              credits: checkoutMismatch ? nil : apple.credits1000ProductID)
+        for await verification in Transaction.unfinished {
+            guard valid() else { return }
+            guard case .verified(let transaction) = verification,
+                  selection.select(id: transaction.id, product: transaction.productID,
+                                   token: transaction.appAccountToken, unfinished: true) else { continue }
+            await deliver(verification, cloud: cloud, finishOnSuccess: true, explicit: true)
+        }
+        for await verification in Transaction.currentEntitlements {
+            guard valid() else { return }
+            guard case .verified(let transaction) = verification,
+                  selection.select(id: transaction.id, product: transaction.productID,
+                                   token: transaction.appAccountToken, unfinished: false) else { continue }
+            await deliver(verification, cloud: cloud, finishOnSuccess: false, explicit: true)
+        }
+        guard valid(), !selection.hasCurrentAnnual,
+              snapshot(for: cloud)?.financial?.proActive == false else { return }
+        context?.offersStoreSync = !sync
+        if checkoutMismatch || selection.sawUnmatchedAnnual {
+            context?.restoreNotice = "Apple returned a subscription that doesn’t match this Screenpunk account. Check which account you used to subscribe."
+        } else {
+            context?.restoreNotice = sync
+                ? "The App Store has no matching Pro subscription for this Screenpunk account."
+                : "No matching Pro subscription was found on this device. Sync with the App Store to check again. Apple may ask you to sign in."
         }
     }
 
@@ -652,6 +708,33 @@ final class DeviceBillingStore: ObservableObject {
                 matchUpgradePurchase(transaction)
             }
             let owner = journalOwner(session, apple.accountToken)
+            // Reconcile a replay only against the exact previously fulfilled
+            // sandbox transaction, never another renewal from the same chain.
+            let expiredSandboxAnnual = transaction.environment == .sandbox
+                && transaction.productType == .autoRenewable && transaction.productID == apple.proAnnualProductID
+                && transaction.revocationDate == nil && !transaction.isUpgraded
+                && transaction.expirationDate.map { $0 <= Date() } == true
+            if expiredSandboxAnnual && finishOnSuccess {
+                let confirmed = await backend.confirmedFulfillment(
+                    cloud: cloud, authorization: session.authorization, owner: owner, transactionID: transactionID,
+                    current: { self.isCurrent(cloud, session) && self.context?.snapshot?.apple == apple }
+                )
+                guard isCurrent(cloud, session), !Task.isCancelled, context?.snapshot?.apple == apple else { return }
+                if let confirmed {
+                    let latest = try await backend.read(cloud: cloud, authorization: session.authorization)
+                    guard isCurrent(cloud, session), !Task.isCancelled, context?.snapshot?.apple == apple,
+                          latest.canVerify, latest.apple == apple, latest.financial != nil else { return }
+                    apply(latest)
+                    await transaction.finish()
+                    backend.clearFinished(owner: owner, transactionID: transactionID, confirmedID: confirmed)
+                    if explicit, isCurrent(cloud, session), !Task.isCancelled,
+                       context?.snapshot?.financial?.proActive == false {
+                        context?.backupUpgrade.abandonPurchase()
+                        context?.notice = "Apple returned a previous subscription that has expired. Choose Upgrade to start a new subscription."
+                    }
+                    return
+                }
+            }
             let queuedHint = deliveryHints.first { tracks(transaction, session: session, operationID: $0) }
             if let queuedHint { deliveryHints.remove(queuedHint) }
             var delivery = try await backend.submit(cloud: cloud, authorization: session.authorization,
@@ -686,7 +769,13 @@ final class DeviceBillingStore: ObservableObject {
             case .reviewRequired:
                 context?.notice = "Your purchase needs review before it can be added to this account."
             case .rejected:
-                context?.notice = "Screenpunk couldn’t apply this purchase. Contact support if you were charged."
+                if expiredSandboxAnnual {
+                    if explicit {
+                        context?.notice = "This test subscription has expired. The App Store didn’t return an active purchase."
+                    }
+                } else {
+                    context?.notice = "Screenpunk couldn’t apply this purchase. Contact support if you were charged."
+                }
             }
         } catch {
             currentNotice("Couldn’t confirm delivery. Refresh billing to try again.", cloud: cloud, session: session)

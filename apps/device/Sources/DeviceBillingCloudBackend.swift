@@ -62,6 +62,17 @@ struct DeviceBillingBackend {
         }
     }
 
+    func confirmedFulfillment(cloud: CloudClient, authorization: String, owner: String,
+                              transactionID: String, current: () -> Bool) async -> String? {
+        await journal.confirmedFulfillment(owner: owner, transactionID: transactionID, current: current) { id in
+            try await cloud.call("\(Self.path)/operations/\(id)", authorizationToken: authorization)
+        }
+    }
+
+    func clearFinished(owner: String, transactionID: String, confirmedID: String) {
+        journal.clearFinished(owner: owner, transactionID: transactionID, confirmedID: confirmedID)
+    }
+
     func removeDeletedAccount(origin: String, accountID: String, activeOwner: String?) {
         journal.removeAccount(origin: origin, accountID: accountID, activeOwner: activeOwner)
     }
