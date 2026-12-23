@@ -5,7 +5,8 @@ Universal iOS 16+ app, using the existing Screenpunk bundle identity (`xyz.scree
 ## First device slice
 
 - System-browser Apple and Google sign-in through Screenpunk's native PKCE exchange; an opaque device token is stored in this app's Keychain namespace.
-- A ready-agent gate backed by the Cloud event subscription, not merely an OAuth account grant.
+- **Explore sample screens** opens a local clock from sign-in, plugin setup, or listener setup. Weather and NASA load fresh copies of the bundled templates. Each asks for its public feeds before making requests. Closing a sample discards that permission. Samples never open a saved library or mark an agent as ready.
+- Creating or editing screens requires a verified local agent or a connected Cloud listener. During Cloud setup, **Account settings** lets you change accounts without completing the plugin connection.
 - Three-finger hold while talking, release to send. The native overlay shows microphone state and transcription. Microphone and speech permissions are requested on use; releasing during a permission dialog cancels that recording attempt. Apple Speech uses on-device recognition when available and otherwise may use Apple's service. Backgrounding or audio interruption cancels capture.
 - Complete UTF-8 screen packages are validated and committed locally with one atomic library write. The previous revision remains available in Settings. Existing screens continue running after Cloud disconnects. Source is retained for agent edits.
 - Two-finger swipe between locally installed screens; three-second two-finger hold opens device settings. An accessible Settings button is present during onboarding, and the inherited renderer exposes its native Device menu accessibility action.
