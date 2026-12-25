@@ -13,7 +13,7 @@ struct DeviceBillingBackend {
         guard value.schema_version == 1 else { throw Failure.invalidResponse }
         let apple: DeviceBillingSnapshot.Apple?
         if let customer = value.customer, let catalog = value.knownCatalog {
-            apple = .init(accountToken: customer.app_account_token,
+            apple = .init(realm: value.wallet_realm ?? .test, accountToken: customer.app_account_token,
                           proAnnualProductID: catalog.pro_annual_product_id,
                           credits1000ProductID: catalog.credits_1000_product_id)
         } else {

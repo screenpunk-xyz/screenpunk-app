@@ -5,6 +5,7 @@ import OSLog
 
 struct DeviceBillingSnapshot {
     struct Apple: Equatable {
+        let realm: DeviceBillingRealm
         let accountToken: UUID
         let proAnnualProductID: String?
         let credits1000ProductID: String?
@@ -500,23 +501,24 @@ final class DeviceBillingStore: ObservableObject {
         guard !working, !loading, let session = currentSession(cloud), offer.generation == session.generation,
               let currentOffer = currentContext(cloud)?.offers[offer.kind],
               currentOffer.accountToken == offer.accountToken, currentOffer.product == offer.product,
+              let wallet = snapshot(for: cloud)?.apple, wallet.accountToken == offer.accountToken,
               snapshot(for: cloud)?.allowsNewPurchase(offer.kind) == true else { return }
         working = true
         context?.notice = nil
         context?.restoreNotice = nil
         defer { working = false }
 
-        // Checkout is sandbox-only for this release. Enabling live sales requires
-        // deliberate client and server policy changes for verified production purchases.
-        let checkout = await DeviceTestCheckout.check(
+        // The server selects the wallet. Check signed StoreKit evidence before the purchase sheet.
+        let checkout = await DeviceCheckout.check(
             installedBundleID: Bundle.main.bundleIdentifier,
+            realm: wallet.realm, origin: CloudClient.originScope.canonicalOrigin,
             loadApp: { try await .init(AppTransaction.shared) },
             refreshApp: { try await .init(AppTransaction.refresh()) },
             syncStore: { try await AppStore.sync() },
             sessionIsCurrent: { self.isCurrent(cloud, session) }
         )
         let logger = Logger(subsystem: "xyz.screenpunk.ios", category: "Billing")
-        logger.notice("Sandbox checkout app verification: \(checkout.rawValue, privacy: .public)")
+        logger.notice("Checkout app verification: \(checkout.rawValue, privacy: .public)")
         guard isCurrent(cloud, session), !Task.isCancelled else { return }
         let verificationNotice: String?
         switch checkout {
@@ -528,8 +530,8 @@ final class DeviceBillingStore: ObservableObject {
             verificationNotice = "The App Store couldn’t verify Screenpunk. Check the Apple Account used for Media & Purchases and try again."
         case .unverified, .bundleMismatch:
             verificationNotice = "The App Store couldn’t verify this copy of Screenpunk."
-        case .production, .xcode, .unsupportedEnvironment:
-            verificationNotice = "Test purchases are available in Apple’s sandbox environment."
+        case .environmentMismatch, .xcode, .unsupportedEnvironment:
+            verificationNotice = "This Screenpunk account can’t make purchases in the current App Store environment."
         }
         if let verificationNotice {
             currentNotice(verificationNotice, cloud: cloud, session: session)
@@ -541,9 +543,9 @@ final class DeviceBillingStore: ObservableObject {
             apply(latest)
             let effective = snapshot(for: cloud)
             guard latest.allowsNewPurchase(offer.kind), effective?.allowsNewPurchase(offer.kind) == true,
-                  latest.apple?.accountToken == offer.accountToken,
+                  latest.apple == wallet,
                   latest.apple?.productID(for: offer.kind) == offer.product.id,
-                  effective?.apple?.accountToken == offer.accountToken,
+                  effective?.apple == wallet,
                   effective?.apple?.productID(for: offer.kind) == offer.product.id else {
                 if offer.kind == .credits1000 && latest.financial?.proActive == false {
                     context?.notice = "An active Screenpunk Pro subscription is required to buy credits."
@@ -697,7 +699,10 @@ final class DeviceBillingStore: ObservableObject {
             }
             guard value.canVerify, let apple = value.apple,
                   DeviceBillingOffer.Kind.allCases.contains(where: { apple.productID(for: $0) == transaction.productID }) else { return }
-            guard apple.accountToken == transaction.appAccountToken else {
+            guard apple.realm.accepts(transaction.environment, bundleID: transaction.appBundleID,
+                                      origin: CloudClient.originScope.canonicalOrigin),
+                  transaction.appBundleID == Bundle.main.bundleIdentifier,
+                  apple.accountToken == transaction.appAccountToken else {
                 if explicit {
                     context?.notice = "An App Store purchase couldn’t be matched to this Screenpunk account. Check the account you used to buy it."
                 }
