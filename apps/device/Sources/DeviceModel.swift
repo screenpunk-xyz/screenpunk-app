@@ -1917,15 +1917,19 @@ import ScreenpunkLocalTransport
         let readPath: String?
         let serviceID: String?
         let declarationDigest: String?
+        let policy: String?
+        let fingerprint: String?
     }
 
     private struct CatalogConnectionSetup {
         let binding: ScreenLibrary.CatalogBinding
         let generation: UUID
         let revision: String
-        let installation: CatalogCredentialRegistrationSource
+        let installation: CatalogCredentialRegistrationSource?
         let source: ScreenLibrary.CredentialRegistrationSource
         let proposal: CustomHTTPSetupProposal
+        var policy: String? = nil
+        var fingerprint: String? = nil
     }
 
     private var catalogConnectionSetups: [String: CatalogConnectionSetup] = [:]
@@ -1950,6 +1954,89 @@ import ScreenpunkLocalTransport
     private func catalogCredentialSource(_ use: CustomConnectionUse) -> CatalogCredentialRegistrationSource? {
         guard let binding = catalogBinding else { return nil }
         return library?.catalogCredentialSource(screenID: use.screen.id, revision: use.screen.revision, binding: binding)
+    }
+
+    private static let deviceProviderPath = "api/device/credential-provider"
+
+    func providerPolicy(_ use: CustomConnectionUse) -> String? {
+        catalogConnectionSetup(use)?.policy
+    }
+
+    private func providerBody(_ use: CustomConnectionUse, action: String) throws -> [String: Any] {
+        guard let op = use.declaration.operations.first, use.declaration.operations.count == 1,
+              op.method == "GET", op.response == "json", op.parameters.isEmpty, use.declaration.auth?.mode == "bearer",
+              use.declaration.fields.allSatisfy({ $0.type == "secret" || $0.id == use.declaration.originField })
+        else { throw ConnectionFailure.validationFailed }
+        var body: [String: Any] = ["action": action, "screenID": use.screen.id, "screenRevision": use.screen.revision,
+            "alias": use.alias, "serviceID": use.declaration.id, "readPath": op.path,
+            "declarationDigest": try CredentialRegistrationContext.declarationDigest(use.declaration)]
+        if var catalog = try catalogCredentialBody(use) {
+            catalog.removeValue(forKey: "alias")
+            catalog.removeValue(forKey: "screenRevision")
+            body["catalog"] = catalog
+        } else if library?.hasCatalogAssociation(screenID: use.screen.id) == true,
+                  library?.connectionCredentialRegistrationSource(screenID: use.screen.id, revision: use.screen.revision) == nil {
+            throw ConnectionFailure.permissionRequired
+        }
+        return body
+    }
+
+    func updateProvider(_ use: CustomConnectionUse, owner: String, action: String, observation: ProviderDiscovery? = nil) async throws {
+        try requireCurrentCustomConnection(use, owner: owner)
+        guard let session = cloud.session, let binding = catalogBinding else { throw ConnectionFailure.permissionRequired }
+        let generation = connectionGeneration
+        let installation = catalogCredentialSource(use)
+        var body = try providerBody(use, action: action)
+        if action == "pair" {
+            guard let observation, observation.current, let offer = observation.offer,
+                  offer.serviceID == use.declaration.id, offer.readPath == use.declaration.operations.first?.path else {
+                throw ConnectionFailure.permissionRequired
+            }
+            body["origin"] = try CredentialRegistrationContext.canonicalHTTPSOrigin(observation.pin.origin)
+            body["certificateFingerprint"] = observation.pin.fingerprint
+            body["enrollmentID"] = offer.enrollmentID
+            body["providerCapabilityDigest"] = offer.providerCapabilityDigest
+        } else if action == "unpair" {
+            body["requestID"] = catalogConnectionSetup(use)?.source.requestID
+        }
+        try await syncInventory()
+        func check() throws {
+            try requireCurrentCustomConnection(use, owner: owner)
+            guard !Task.isCancelled, cloud.session?.accessToken == session.accessToken, binding == catalogBinding,
+                  generation == connectionGeneration, installation == catalogCredentialSource(use) else {
+                throw ConnectionFailure.permissionRequired
+            }
+        }
+        try check()
+        let reply: CatalogCredentialOffer = try await cloud.call(Self.deviceProviderPath, method: "POST", body: body,
+            authorizationToken: session.accessToken, authoringVersion: 2)
+        try check()
+        if reply.status == "none", action != "pair" {
+            if providerPolicy(use) != nil { catalogConnectionSetups.removeValue(forKey: use.id) }
+            return
+        }
+        guard reply.status == "available", let policy = reply.policy, let pin = reply.fingerprint,
+              reply.alias == use.alias, reply.serviceID == use.declaration.id, reply.readPath == use.declaration.operations.first?.path,
+              reply.declarationDigest == body["declarationDigest"] as? String, let origin = reply.origin,
+              try CredentialRegistrationContext.canonicalHTTPSOrigin(origin) == origin,
+              observation == nil || (observation?.pin.fingerprint == pin && origin == body["origin"] as? String),
+              let id = reply.requestID, UUID(uuidString: id) != nil,
+              let operation = reply.operationID, UUID(uuidString: operation) != nil,
+              let digest = reply.inputDigest, digest.utf8.count == 64,
+              digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw ConnectionFailure.validationFailed
+        }
+        catalogConnectionSetups[use.id] = .init(binding: binding, generation: generation, revision: use.screen.revision,
+            installation: installation, source: .init(requestID: id, inputDigest: digest, operationID: operation, deviceID: session.deviceId),
+            proposal: .init(alias: use.alias, declaration: use.declaration, fields: [use.declaration.originField: origin]),
+            policy: policy, fingerprint: pin)
+    }
+
+    func reviewProviderTrust(_ observation: ProviderDiscovery, use: CustomConnectionUse, owner: String,
+                             expected: CustomHTTPDeviceVault.Status) throws {
+        try requireCurrentCustomConnection(use, owner: owner)
+        try customHTTPVault.updateProviderTrust(owner: owner, declaration: use.declaration, expected: expected, observation: observation)
+        refreshCustomConnections()
     }
 
     func discoverCatalogConnectionSetup(_ use: CustomConnectionUse, owner: String) async {
@@ -2016,8 +2103,9 @@ import ScreenpunkLocalTransport
     func beginConnectionCredentialProvisioning(_ use: CustomConnectionUse, owner: String, server: String) async throws -> ProvisioningStatus {
         guard let session = cloud.session else { throw ConnectionFailure.permissionRequired }
         var context = try credentialRegistrationContext(use, owner: owner, server: server, deadlineAt: Self.credentialRegistrationNow + 900_000)
-        let catalogBody = catalogConnectionSetup(use) == nil ? nil : try catalogCredentialBody(use)
-        let path = catalogBody == nil ? Self.credentialRegistrationRequestPath(context.requestID) : Self.catalogCredentialRegistrationPath
+        let paired = providerPolicy(use) != nil
+        let catalogBody = try paired ? providerBody(use, action: "begin") : (catalogConnectionSetup(use) == nil ? nil : catalogCredentialBody(use))
+        let path = paired ? Self.deviceProviderPath : (catalogBody == nil ? Self.credentialRegistrationRequestPath(context.requestID) : Self.catalogCredentialRegistrationPath)
         if let pending = try customHTTPVault.pendingCredentialRegistration(owner: owner, requestID: context.requestID, alias: use.alias) {
             context = try credentialRegistrationContext(use, owner: owner, server: server, deadlineAt: pending.context.deadlineAt)
             guard pending.context == context, !pending.removalRequested else { throw ConnectionFailure.permissionRequired }
@@ -2086,6 +2174,7 @@ import ScreenpunkLocalTransport
               let receipt = status.receipt, receipt.relayOrigin == CloudClient.originScope.canonicalOrigin,
               receipt.isCurrent(for: pending, now: Self.credentialRegistrationNow),
               let fingerprint = status.certificateFingerprint, fingerprint == certificatePin.fingerprint,
+              catalogConnectionSetup(use)?.fingerprint.map({ $0 == fingerprint }) ?? true,
               try CredentialRegistrationContext.canonicalHTTPSOrigin(certificatePin.origin) == pending.context.origin else {
             throw ConnectionFailure.certificateRejected
         }
@@ -2187,8 +2276,8 @@ import ScreenpunkLocalTransport
     }
 
     private func connectionCredentialRegistrationSource(_ use: CustomConnectionUse) -> ScreenLibrary.CredentialRegistrationSource? {
-        library?.connectionCredentialRegistrationSource(screenID: use.screen.id, revision: use.screen.revision) ??
-            catalogConnectionSetup(use)?.source
+        catalogConnectionSetup(use)?.source ??
+            library?.connectionCredentialRegistrationSource(screenID: use.screen.id, revision: use.screen.revision)
     }
 
     private static let catalogCredentialRegistrationPath = "api/device/catalog-credential-registration"
@@ -2259,9 +2348,8 @@ import ScreenpunkLocalTransport
     }
 
     func customConnectionProposal(_ use: CustomConnectionUse) -> CustomHTTPSetupProposal? {
-        library?.connectionSetupProposal(screenID: use.screen.id, revision: use.screen.revision,
-                                         alias: use.alias, declaration: use.declaration) ??
-            catalogConnectionSetup(use)?.proposal
+        catalogConnectionSetup(use)?.proposal ??
+            library?.connectionSetupProposal(screenID: use.screen.id, revision: use.screen.revision, alias: use.alias, declaration: use.declaration)
     }
 
     func connectionName(serviceID: String, fallback: String) -> String {

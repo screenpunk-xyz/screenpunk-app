@@ -1,5 +1,7 @@
 # Register credentials at the data source
 
+For a source-managed worker, see [Pair a read-only source](provider.md). It supports ordinary and Catalog screens without an agent administrator.
+
 A compatible source lets the iPad set up a dedicated read-only bearer without a helper or a token for the user to copy. The iPad generates the bearer, stores it in its device Keychain, and sends a verifier through the scoped Screenpunk request. The assigned agent uses its existing authorized provider administration access to install the verifier at the exact source. During a later screen read, the iPad sends the bearer directly to that source over verified HTTPS. The agent and Cloud do not receive the bearer.
 
 This requires a source that supports installing and revoking per-device verifiers. Other sources use the existing manual entry flow. The files in this directory are a **synthetic test service** and an example provider adapter. iPad users do not install or run them.

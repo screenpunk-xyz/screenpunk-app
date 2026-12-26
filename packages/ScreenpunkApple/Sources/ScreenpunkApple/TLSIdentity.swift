@@ -27,11 +27,6 @@ public enum TLSIdentity {
         return try generate(role: role, commonName: tag, tag: Data(tag.utf8))
     }
 
-    static func make(role: PairingRole, commonName: String) throws -> TLSIdentityMaterial {
-        let unique = "\(commonName).\(UUID().uuidString)"
-        return try generate(role: role, commonName: unique, tag: Data(unique.utf8))
-    }
-
     private static func load(role: PairingRole, tag: String) throws -> TLSIdentityMaterial {
         var item: CFTypeRef?
         let status = SecItemCopyMatching([

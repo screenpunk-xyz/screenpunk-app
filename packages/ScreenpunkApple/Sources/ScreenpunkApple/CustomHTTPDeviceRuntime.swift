@@ -244,6 +244,29 @@ public final class CustomHTTPDeviceVault: @unchecked Sendable {
         return try load()[owner]?.services[serviceID]?.generation
     }
 
+    /// Same-key renewal preserves existing decisions. First pinning always clears
+    /// approvals. A different key cannot be installed through this path.
+    public func updateProviderTrust(owner: String, declaration: CustomHTTPDeclaration, expected: Status,
+                                    observation: ProviderDiscovery) throws {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        var accounts = try load()
+        guard observation.current, var account = accounts[owner], var service = account.services[declaration.id],
+              service.status == expected, service.definition == declaration, service.origin == observation.pin.origin,
+              service.secret != nil, declaration.auth?.mode == "bearer", declaration.operations.count == 1,
+              let op = declaration.operations.first, op.method == "GET", op.parameters.isEmpty, op.response == "json"
+        else { throw ConnectionFailure.permissionRequired }
+        if let previous = service.certificatePin {
+            guard observation.continuesTrust(previous) else { throw ConnectionFailure.certificateRejected }
+        } else {
+            Self.removeApprovals(for: declaration.id, from: &account)
+            service.generation = UUID()
+        }
+        service.certificatePin = observation.pin
+        account.services[declaration.id] = service
+        accounts[owner] = account
+        try persist(accounts)
+    }
+
     public func save(owner: String, declaration: CustomHTTPDeclaration, fields: [String: String],
                      secret: String? = nil, allowInsecureHTTP: Bool, certificatePin: ReviewedCertificatePin? = nil) throws {
         try save(owner: owner, declaration: declaration, fields: fields, secret: secret,
