@@ -25,6 +25,46 @@ final class ReviewedCertificatePinTests: XCTestCase {
         XCTAssertFalse(ReviewedCertificatePin.legacyLeafIsValid(der.dropLast(), host: "192.168.1.23", now: start))
     }
 
+    private final class TestSpace: URLProtectionSpace, @unchecked Sendable {
+        var testTrust: SecTrust?
+        override var serverTrust: SecTrust? { testTrust }
+    }
+
+    private final class Sender: NSObject, URLAuthenticationChallengeSender {
+        func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+        func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+        func cancel(_ challenge: URLAuthenticationChallenge) {}
+    }
+
+    func testDiscoveryHandlesTaskLevelServerTrustAndRejectsWrongPort() throws {
+        let der = try XCTUnwrap(Data(base64Encoded: certificate))
+        let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, der as CFData))
+        let date = try validityDates().0.addingTimeInterval(60)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let origin = "https://192.168.1.23"
+        let task = session.dataTask(with: try XCTUnwrap(URL(string: origin)))
+        for port in [443, 444] {
+            var trust: SecTrust?
+            XCTAssertEqual(SecTrustCreateWithCertificates(leaf, SecPolicyCreateBasicX509(), &trust), errSecSuccess)
+            XCTAssertEqual(SecTrustSetVerifyDate(try XCTUnwrap(trust), date as CFDate), errSecSuccess)
+            let space = TestSpace(host: "192.168.1.23", port: port, protocol: "https", realm: nil,
+                                  authenticationMethod: NSURLAuthenticationMethodServerTrust)
+            space.testTrust = trust
+            let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil,
+                previousFailureCount: 0, failureResponse: nil, error: nil, sender: Sender())
+            let observer = LeafObserver(origin: origin, now: { date })
+            let called = expectation(description: "Task challenge resolved")
+            observer.urlSession(session, task: task, didReceive: challenge) { decision, credential in
+                XCTAssertEqual(decision, port == 443 ? .useCredential : .cancelAuthenticationChallenge)
+                XCTAssertEqual(credential != nil, port == 443)
+                called.fulfill()
+            }
+            wait(for: [called], timeout: 1)
+            XCTAssertEqual(observer.snapshot(), port == 443 ? der : nil)
+        }
+    }
+
     func testExactLeafIPValidityAndOrigin() throws {
         let der = try XCTUnwrap(Data(base64Encoded: certificate))
         let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, der as CFData))

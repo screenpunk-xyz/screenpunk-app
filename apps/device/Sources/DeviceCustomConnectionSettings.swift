@@ -40,6 +40,9 @@ struct DeviceCustomConnectionSettings: View {
     }
     @State private var secret = ""
     @State private var allowInsecureHTTP = false
+    @State private var observation: ProviderDiscovery?
+    @State private var providerMessage: String?
+    @State private var providerTask: Task<Void, Never>?
     @State private var editing = false
     @State private var error: String?
     @State private var status: CustomHTTPDeviceVault.Status?
@@ -69,6 +72,7 @@ struct DeviceCustomConnectionSettings: View {
                 if enteringSettings {
                     setup
                 }
+                providerSettings
                 screenAccess
                 if !enteringSettings, let error {
                     Text(error).foregroundStyle(.red).accessibilityIdentifier("connection.error")
@@ -94,8 +98,11 @@ struct DeviceCustomConnectionSettings: View {
         }
         .task(id: use.screen.revision) {
             loadSettings()
+            let initialServer = server
+            try? await model.updateProvider(use, owner: owner, action: "lookup")
             await model.discoverCatalogConnectionSetup(use, owner: owner)
-            if !Task.isCancelled, server.isEmpty, status == nil,
+            provisioningRetry = UUID()
+            if !Task.isCancelled, (server.isEmpty || model.providerPolicy(use) != nil && server == initialServer), status == nil,
                let origin = model.customConnectionProposal(use)?.fields[declaration.originField] {
                 fields[declaration.originField] = origin
             }
@@ -139,6 +146,8 @@ struct DeviceCustomConnectionSettings: View {
             credentialReviewSheet(review)
         }
         .onChange(of: formHTTPSOrigin) { newOrigin in
+            observation = nil
+            providerMessage = nil
             guard let savedPin = status?.certificatePin,
                   let newOrigin,
                   newOrigin == (try? CredentialRegistrationContext.canonicalHTTPSOrigin(savedPin.origin)) else {
@@ -150,10 +159,93 @@ struct DeviceCustomConnectionSettings: View {
             fingerprint = savedPin.fingerprint
         }
         .onDisappear {
+            providerTask?.cancel()
             saveName()
             secret = ""
             setupReview = nil
             provisioningTask?.cancel()
+        }
+    }
+
+    @ViewBuilder private var providerSettings: some View {
+        if let op = declaration.operations.first, declaration.operations.count == 1,
+           op.method == "GET", op.parameters.isEmpty, op.response == "json",
+           declaration.auth?.mode == "bearer", let origin = formHTTPSOrigin {
+            Section("Connection provider") {
+                Text("Check \(origin) for setup or a renewed certificate. This sends no saved credentials.")
+                    .font(.footnote)
+                Button("Check provider") {
+                    observation = nil
+                    providerMessage = nil
+                    providerTask = Task {
+                        defer { providerTask = nil }
+                        do {
+                            let result = try await ProviderDiscovery.inspect(server: server, serviceID: declaration.id, readPath: op.path)
+                            try Task.checkCancellation()
+                            try model.requireCurrentCustomConnection(use, owner: owner)
+                            if origin == formHTTPSOrigin { observation = result }
+                        } catch {
+                            if !Task.isCancelled { providerMessage = "Couldn’t verify the provider document or server certificate." }
+                        }
+                    }
+                }
+                if let observation, (try? CredentialRegistrationContext.canonicalHTTPSOrigin(observation.pin.origin)) == origin {
+                    LabeledContent("Certificate SHA-256") { fingerprintRow(observation.pin.fingerprint) }
+                    if let status, status.origin == observation.pin.origin, status.hasCredential {
+                        if let previous = status.certificatePin {
+                            if observation.continuesTrust(previous) {
+                                Text("The renewed certificate uses the saved key. Your credential and screen approvals will stay in place.")
+                                Button("Use renewed certificate") { updateTrust(observation, expected: status) }
+                            } else if previous != observation.pin {
+                                Text("Couldn’t verify continuity with the saved certificate. Trust is unchanged.")
+                            } else { Text("The saved certificate is current.") }
+                        } else {
+                            Text("Compare this fingerprint with the server administrator’s copy. Pinning keeps the saved credential and clears screen approvals.")
+                            Button("Trust verified certificate") { updateTrust(observation, expected: status) }
+                        }
+                    }
+                    if let offer = observation.offer {
+                        Text("Allow this provider to register a device credential for \(use.screen.displayName) at GET \(origin)\(op.path). Verify both SHA-256 values independently before pairing.")
+                        LabeledContent("Provider SHA-256") { fingerprintRow(offer.providerCapabilityDigest) }
+                        Button("Pair verified provider") { changePairing("pair", observation: observation) }
+                    }
+                }
+                if let policy = model.providerPolicy(use), model.suggestedCredentialRegistrationOrigin(use, owner: owner) == origin {
+                    Text("Paired for this screen. Use Set up connection to request a new credential.")
+                    ShareLink(item: policy) { Label("Share scope with source administrator", systemImage: "square.and.arrow.up") }
+                    Button("Unpair provider", role: .destructive) { changePairing("unpair") }
+                    Text("Unpairing stops pending setup. Delete the saved connection separately to revoke its registered credential.")
+                        .font(.footnote)
+                }
+                if providerTask != nil { ProgressView() }
+                if let providerMessage { Text(providerMessage).font(.footnote) }
+            }
+            .disabled(providerTask != nil || provisioningTask != nil)
+        }
+    }
+
+    private func updateTrust(_ value: ProviderDiscovery, expected: CustomHTTPDeviceVault.Status) {
+        do {
+            try model.reviewProviderTrust(value, use: use, owner: owner, expected: expected)
+            observation = nil
+            finishSave()
+            providerMessage = "Certificate updated."
+        } catch { providerMessage = "The saved connection or certificate changed. Check again." }
+    }
+
+    private func changePairing(_ action: String, observation: ProviderDiscovery? = nil) {
+        providerTask = Task {
+            defer { providerTask = nil }
+            do {
+                try await model.updateProvider(use, owner: owner, action: action, observation: observation)
+                try Task.checkCancellation()
+                self.observation = nil
+                provisioningRetry = UUID()
+                providerMessage = action == "pair" ? "Provider paired for 24 hours." : "Provider unpaired."
+                if action == "pair" { editing = true }
+            } catch {
+                if !Task.isCancelled { providerMessage = "Couldn’t update pairing. Check Cloud access and the installed screen version." }
+            }
         }
     }
 
@@ -276,7 +368,7 @@ struct DeviceCustomConnectionSettings: View {
             case "ready":
                 Button("Review automatic setup") { reviewProvisioning(provisioning) }
             case "pending":
-                Text("Your agent is checking whether it can configure this provider.")
+                Text("Waiting for the source to register this device.")
                     .font(.footnote)
                 Button("Check setup again") { provisioningRetry = UUID() }
             case "removing":
@@ -291,11 +383,11 @@ struct DeviceCustomConnectionSettings: View {
                 Text("Automatic setup expired. Cancel it before starting again, or enter a token manually.")
                     .font(.footnote)
             case "failed":
-                Text("Automatic setup couldn’t finish. Check that your agent has setup access at the provider, or enter a token manually.")
+                Text("Automatic setup couldn’t finish. Check the provider and its setup access, or enter a token manually.")
                     .font(.footnote)
                 Button("Check setup again") { provisioningRetry = UUID() }
             case "unsupported":
-                Text("Your agent couldn’t verify access to set up this provider. Enter a provider token manually.")
+                Text("Setup access wasn’t available. Check the provider below or enter a token manually.")
                     .font(.footnote)
                 Button("Check automatic setup again") { provisioningRetry = UUID() }
             case "available":
@@ -308,7 +400,7 @@ struct DeviceCustomConnectionSettings: View {
                 Button("Cancel automatic setup", role: .destructive) { removingProvisioning = true }
             }
         } else if provisioningChecked {
-            Text("Screenpunk couldn’t verify automatic setup for this installed screen. Update the screen with your Cloud agent or enter a provider token manually.")
+            Text("Screenpunk couldn’t verify automatic setup for this installed screen. Check the provider below or enter a token manually.")
                 .font(.footnote)
             Button("Check for automatic setup") { provisioningRetry = UUID() }
         } else {
@@ -418,12 +510,12 @@ struct DeviceCustomConnectionSettings: View {
                     }
                     Text("Screen access requires separate approval.").font(.footnote)
                 }
-                Section("Certificate SHA-256 reported by the setup agent") {
+                Section("Certificate SHA-256") {
                     fingerprintRow(review.pin.fingerprint)
                     if let previous = review.previousFingerprint {
                         LabeledContent("Previous certificate SHA-256") { fingerprintRow(previous) }
                     }
-                    Text("The authorized setup agent reported this fingerprint after checking the source. Confirm it belongs to this server before trusting it.")
+                    Text("Confirm this fingerprint belongs to the intended server before trusting it.")
                         .font(.footnote)
                 }
                 Button("Trust certificate, accept credential and save") {
@@ -637,6 +729,9 @@ struct OrphanedCustomConnectionSettings: View {
     let origin: String
     let error: String?
     let deleteConnection: () -> Void
+    @State private var observation: ProviderDiscovery?
+    @State private var providerMessage: String?
+    @State private var providerTask: Task<Void, Never>?
     @State private var editing = false
 
     var body: some View {

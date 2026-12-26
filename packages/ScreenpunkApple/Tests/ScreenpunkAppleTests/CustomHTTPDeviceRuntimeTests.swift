@@ -342,6 +342,82 @@ final class CustomHTTPDeviceRuntimeTests: XCTestCase {
         XCTAssertNotEqual(one.verifier, DeviceBearerCredential.verifier(for: one.bearer + "\n"))
     }
 
+    func testProviderTrustMigrationAndRenewal() throws {
+        let origin = "https://example.test"
+        let (_, original, template) = try configured()
+        var manifest = original
+        var declaration = template
+        declaration.operations = [.init(name: "telemetry", path: "/telemetry")]
+        declaration.fields.removeAll { $0.id == "tag" }
+        manifest.connections[0].customHTTP = declaration
+        let vault = CustomHTTPDeviceVault(store: MemoryCredentialStore())
+        let first = "MIIBmzCCAUKgAwIBAgIUYoZjNKPWNGFsxqzg+FSd4C9ZIfQwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIyNjAxMTQwM1oXDTI2MTIzMTAxMTQwM1owFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQT3+xrGHU/jNCk8+98+/6b5EBrWiSAZV2Q3aWZ0+ibE07PsnpTSYyL4zo+LdHyazk5NXdkUuWOVrgWHXvriay6NsMGowHQYDVR0OBBYEFD7FHNTHtOTu/NyWnt2dd5Ayf00TMB8GA1UdIwQYMBaAFD7FHNTHtOTu/NyWnt2dd5Ayf00TMA8GA1UdEwEB/wQFMAMBAf8wFwYDVR0RBBAwDoIMZXhhbXBsZS50ZXN0MAoGCCqGSM49BAMCA0cAMEQCICoIF6WfkXrn4A3xGInSPBGUV2t6f08/oI7oyGixEFH+AiAe/o4Mz54X2/KBudC7+oH9BaghBe9kyGm08unK8Y+eOw=="
+        let renewed = "MIIBnDCCAUKgAwIBAgIUEQW80kbwXoUJhxsCyw0anPyQljowCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIyNjAxMTQwM1oXDTI3MDIxNDAxMTQwM1owFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQT3+xrGHU/jNCk8+98+/6b5EBrWiSAZV2Q3aWZ0+ibE07PsnpTSYyL4zo+LdHyazk5NXdkUuWOVrgWHXvriay6NsMGowHQYDVR0OBBYEFD7FHNTHtOTu/NyWnt2dd5Ayf00TMB8GA1UdIwQYMBaAFD7FHNTHtOTu/NyWnt2dd5Ayf00TMA8GA1UdEwEB/wQFMAMBAf8wFwYDVR0RBBAwDoIMZXhhbXBsZS50ZXN0MAoGCCqGSM49BAMCA0gAMEUCIQDuiFJXv3YmbCBxiSA4pronQNMJtxdSQX/daW5C/TfDWAIgGUTlGCAGZOO79L9FTdKS/RNxYx1IyR4Kjt/bR+IGpUE="
+        let changed = "MIIBnTCCAUKgAwIBAgIULokPpyjCfA5rqjkfnFuHhBw47E8wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIyNjAxMTQwM1oXDTI3MDIxNDAxMTQwM1owFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwkGewzF9h+OH/w6XEbV9OmVsRhiObwii5OV+ZypcS1zb6CzRqEqSnujjwKHg4nXrQ0ML6qF3++qeRrqfFJwuwKNsMGowHQYDVR0OBBYEFGG9OI50bl/Tkg8nXzYupfgmhOk8MB8GA1UdIwQYMBaAFGG9OI50bl/Tkg8nXzYupfgmhOk8MA8GA1UdEwEB/wQFMAMBAf8wFwYDVR0RBBAwDoIMZXhhbXBsZS50ZXN0MAoGCCqGSM49BAMCA0kAMEYCIQDNJPF+9qoSeEWMDt4tKGV1AWTAUP9mEBYx7FYYp1uykwIhAKQ/z+mPS6TTWL5YH/xIP1l2H5i+mZbbYFFKyp/9Ln19"
+        func observed(_ leaf: String, history: [String], server: String = origin) throws -> ProviderDiscovery {
+            let json: [String: Any] = ["version": 1, "providers": [], "previousCertificates": history]
+            return try ProviderDiscovery(origin: server, leaf: XCTUnwrap(Data(base64Encoded: leaf)),
+                document: JSONSerialization.data(withJSONObject: json), serviceID: declaration.id, readPath: "/telemetry")
+        }
+        let old = try observed(first, history: [])
+        let next = try observed(renewed, history: [first])
+        XCTAssertTrue(next.continuesTrust(old.pin))
+        XCTAssertFalse(try observed(first, history: [renewed]).continuesTrust(next.pin))
+        XCTAssertFalse(try observed(renewed, history: []).continuesTrust(old.pin))
+        XCTAssertFalse(try observed(changed, history: [first]).continuesTrust(old.pin))
+        XCTAssertFalse(try observed(renewed, history: [first], server: "https://other.test").continuesTrust(old.pin))
+        func current() throws -> CustomHTTPDeviceVault.Status {
+            try XCTUnwrap(vault.status(owner: owner, declaration: declaration))
+        }
+        try vault.save(owner: owner, declaration: declaration, fields: ["server": origin], secret: "fixture-token", allowInsecureHTTP: false)
+        try vault.approve(owner: owner, screenID: screenID, manifest: manifest, alias: alias)
+        let initial = try current()
+        try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: initial, observation: old)
+        XCTAssertFalse(vault.isApproved(owner: owner, screenID: screenID, manifest: manifest, alias: alias))
+        let pinned = try current()
+        XCTAssertTrue(pinned.hasCredential)
+        XCTAssertThrowsError(try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: initial, observation: next))
+        XCTAssertThrowsError(try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: pinned,
+                                                            observation: observed(changed, history: [first])))
+        try vault.approve(owner: owner, screenID: screenID, manifest: manifest, alias: alias)
+        try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: pinned, observation: next)
+        XCTAssertEqual(try current().certificatePin, next.pin)
+        XCTAssertEqual(try current().generation, pinned.generation)
+        XCTAssertTrue(try current().hasCredential)
+        XCTAssertTrue(vault.isApproved(owner: owner, screenID: screenID, manifest: manifest, alias: alias))
+        XCTAssertThrowsError(try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: pinned, observation: next))
+        // A previously accepted Catalog credential keeps its original removal
+        // obligation across renewal, even when the setup receipt has expired.
+        let context = CredentialRegistrationContext(requestID: "previous", inputDigest: String(repeating: "2", count: 64),
+            operationID: "op", deviceID: "device", screenID: screenID, alias: alias, serviceID: declaration.id, origin: origin,
+            readPath: "/telemetry", declarationDigest: try CredentialRegistrationContext.declarationDigest(declaration),
+            deadlineAt: 900_000, revision: "r1", expectedGeneration: try current().generation,
+            catalogSource: .init(catalogScreenID: "catalog", versionID: "version", sourceRevisionID: "source", packageDigest: String(repeating: "a", count: 64)))
+        let pending = try vault.prepareCredentialRegistration(owner: owner, context: context, now: 100)
+        try vault.acceptCredentialRegistration(owner: owner, declaration: declaration, fields: ["server": origin],
+            registrationID: pending.registrationID, fingerprint: old.pin.fingerprint, certificatePin: old.pin, now: 101)
+        try vault.approve(owner: owner, screenID: screenID, manifest: manifest, alias: alias)
+        try vault.updateProviderTrust(owner: owner, declaration: declaration, expected: current(), observation: next)
+        XCTAssertTrue(vault.isApproved(owner: owner, screenID: screenID, manifest: manifest, alias: alias))
+        XCTAssertTrue(try vault.credentialRegistrationRemovals(owner: owner, deviceID: context.deviceID).isEmpty)
+        try vault.remove(owner: owner, serviceID: declaration.id)
+        XCTAssertEqual(try vault.credentialRegistrationRemovals(owner: owner, deviceID: context.deviceID).first?.registrationID, pending.registrationID)
+    }
+
+    func testProviderDiscoveryMatchesOneExactRead() throws {
+        let item = ["serviceID": "service", "readPath": "/status", "enrollmentID": UUID().uuidString.lowercased(),
+                    "providerCapabilityDigest": String(repeating: "a", count: 64)]
+        func decode(_ rows: [[String: String]]) throws -> ProviderDiscovery {
+            let json: [String: Any] = ["version": 1, "providers": rows, "previousCertificates": []]
+            return try ProviderDiscovery(origin: "https://example.test", leaf: Data([1]),
+                document: JSONSerialization.data(withJSONObject: json), serviceID: "service", readPath: "/status")
+        }
+        XCTAssertEqual(try decode([item]).offer?.enrollmentID, item["enrollmentID"])
+        XCTAssertNil(try decode([item.merging(["readPath": "/admin"]) { _, new in new }]).offer)
+        XCTAssertThrowsError(try decode([item, item]))
+        XCTAssertThrowsError(try decode([item.merging(["providerCapabilityDigest": "bad"]) { _, new in new }]))
+    }
+
     func testVerifierRegistrationStagesWithoutReplacingAndRequiresExactReview() throws {
         let (vault, manifest, declaration) = try configured()
         let saved = try XCTUnwrap(vault.status(owner: owner, declaration: declaration))
