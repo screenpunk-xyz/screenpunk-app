@@ -3,7 +3,20 @@ import CryptoKit
 
 import StoreKit
 
-enum DeviceTestCheckout {
+enum DeviceBillingRealm: String, Decodable {
+    case live, test
+
+    func accepts(_ environment: AppStore.Environment, bundleID: String, origin: String) -> Bool {
+        switch self {
+        case .test: return environment == .sandbox
+        case .live:
+            return environment == .production && bundleID == "xyz.screenpunk.ios"
+                && origin == "https://api.screenpunk.xyz"
+        }
+    }
+}
+
+enum DeviceCheckout {
     enum Evidence {
         case verified(environment: AppStore.Environment, bundleID: String)
         case unverified
@@ -18,7 +31,7 @@ enum DeviceTestCheckout {
 
     enum Outcome: String {
         case allowed, allowedAfterRefresh, allowedAfterSync, cancelled, staleSession, refreshFailed, unverified, bundleMismatch
-        case production, xcode, unsupportedEnvironment
+        case environmentMismatch, xcode, unsupportedEnvironment
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
@@ -38,6 +51,7 @@ enum DeviceTestCheckout {
     @MainActor
     static func check(
         installedBundleID: String?,
+        realm: DeviceBillingRealm, origin: String,
         loadApp: () async throws -> Evidence,
         refreshApp: () async throws -> Evidence,
         syncStore: () async throws -> Void,
@@ -88,8 +102,8 @@ enum DeviceTestCheckout {
         guard case .verified(let environment, let bundleID) = evidence else { return .unverified }
         guard bundleID == installedBundleID else { return .bundleMismatch }
         switch environment {
-        case .sandbox: return success
-        case .production: return .production
+        case .sandbox, .production:
+            return realm.accepts(environment, bundleID: bundleID, origin: origin) ? success : .environmentMismatch
         case .xcode: return .xcode
         default: return .unsupportedEnvironment
         }
@@ -294,6 +308,8 @@ struct DeviceBillingStatusResponse: Decodable {
 
     let schema_version: Int
     let availability: Availability
+    // Older servers only expose sandbox offers. Never infer live access.
+    let wallet_realm: DeviceBillingRealm?
     let sales_enabled: Bool
     let verification_available: Bool
     let customer: Customer?

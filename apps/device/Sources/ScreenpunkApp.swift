@@ -75,6 +75,7 @@ struct DeviceRootView: View {
     @StateObject private var display = DeviceDisplayPreferences()
     @State private var settingsCoverPresented = false
     @State private var galleryIntro: GalleryIntro?
+    @State private var showingSamples = false
     @State private var weatherDestination: WeatherDestination?
     private struct WeatherDestination: Identifiable {
         let id: String
@@ -163,7 +164,7 @@ struct DeviceRootView: View {
         .onChange(of: canSwipe) { enabled in if !enabled { cancelPagePan() } }
         .onDisappear {
             cancelPagePan()
-            if !model.settingsOpen { model.setForeground(false) }
+            if !model.settingsOpen && !showingSamples { model.setForeground(false) }
             speech.cancel()
         }
     }
@@ -243,7 +244,16 @@ struct DeviceRootView: View {
     }
 
     var body: some View {
-        displayWithSheets
+        Group {
+            if showingSamples {
+                OnboardingSamples { showingSamples = false }
+            } else {
+                displayWithSheets
+            }
+        }
+        .onChange(of: showingSamples) { showing in
+            if !showing { advanceOnboarding() }
+        }
         .onAppear { updatePluginSetupProgress(); advanceOnboarding() }
         .onChange(of: pluginSetupInput) { _ in updatePluginSetupProgress() }
         .task(id: pluginSetupProgress.wakeDeadline) { await waitForPluginSetupDeadline() }
@@ -348,6 +358,7 @@ struct DeviceRootView: View {
     }
 
     private func advanceOnboarding() {
+        guard !showingSamples else { return }
         if onboardingHelpInFlight {
             if let onboardingHelp, onboardingHelp.id != onboardingHelpContext || model.canFinishAgentSetup {
                 self.onboardingHelp = nil
@@ -536,7 +547,7 @@ struct DeviceRootView: View {
 
     @ViewBuilder private var screenContent: some View {
         if model.requiresAccountOnboarding {
-            OnboardingAgentConnection(model: model)
+            OnboardingAgentConnection(model: model) { showingSamples = true }
         } else if let screen = model.screen, let assets = model.assets {
             // The isolated WebView coordinator owns an immutable package and bridge scope.
             // A new local revision must create a new renderer, including on rollback/swipe.
@@ -562,43 +573,39 @@ struct DeviceRootView: View {
                     model.settingsPage = .screens
                     model.settingsOpen = true
                 }
-        } else if showsCloudOnboarding && showsPluginInstructions {
-            let scope = CloudClient.originScope
-            OnboardingAgentPlugin { openOnboardingHelp(.plugin) }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !speech.recording && !model.settingsOpen && !model.accountOperationInProgress {
-                        Group {
-                            if speech.error != nil || model.presentedStatusMessage != nil {
-                                RequestStatusPill(model: model, speech: speech, maximumTextHeight: 160)
-                            } else {
-                                PluginConnectionStatusPill(connected: model.onboardingCloudPluginConnected,
-                                                          lookingForListener: pluginSetupProgress.phase == .looking)
-                            }
-                        }
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                .id(AgentPluginIdentity(origin: scope.canonicalOrigin, account: model.cloud.localAccountID, owner: model.permissionOwner))
         } else if showsCloudOnboarding {
             let scope = CloudClient.originScope
-            CloudListenerSetupView(scope: scope, email: model.email, isPlaceholder: true)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !speech.recording && !model.settingsOpen && !model.accountOperationInProgress {
-                        Group {
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 24) {
+                        SampleScreensButton { showingSamples = true }
+                            .disabled(model.accountOperationInProgress)
+                        if showsPluginInstructions {
+                            OnboardingAgentPlugin { openOnboardingHelp(.plugin) }
+                        } else {
+                            CloudListenerSetupView(scope: scope, email: model.email, isPlaceholder: true)
+                        }
+                        if !speech.recording && !model.settingsOpen && !model.accountOperationInProgress {
                             if speech.error != nil || model.presentedStatusMessage != nil {
                                 RequestStatusPill(model: model, speech: speech, maximumTextHeight: 160)
+                            } else if showsPluginInstructions {
+                                PluginConnectionStatusPill(connected: model.onboardingCloudPluginConnected,
+                                                           lookingForListener: pluginSetupProgress.phase == .looking)
                             } else {
                                 ListenerConnectionStatusPill(status: model.cloudListenerStatus)
                             }
+                            Button("Account settings", action: model.openSettings)
+                                .frame(minHeight: 44)
                         }
-                        .padding(24)
-                        .frame(maxWidth: .infinity)
                     }
+                    .padding(.vertical, 20)
+                    .frame(minHeight: geometry.size.height)
                 }
-                .id(AgentPluginIdentity(origin: scope.canonicalOrigin, account: model.cloud.localAccountID, owner: model.permissionOwner))
+            }
+            .environment(\.colorScheme, .dark)
+            .id(AgentPluginIdentity(origin: scope.canonicalOrigin, account: model.cloud.localAccountID, owner: model.permissionOwner))
         } else if model.needsAgentSetup {
-            OnboardingAgentConnection(model: model)
+            OnboardingAgentConnection(model: model) { showingSamples = true }
         } else {
             CreationPlaceholder(
                 hideDisabled: model.permissionOwner.isEmpty || model.accountOperationInProgress,
@@ -650,6 +657,7 @@ private struct CenteredOnboardingPage<Content: View>: View {
 
 private struct OnboardingAgentConnection: View {
     @ObservedObject var model: DeviceModel
+    let exploreSamples: () -> Void
     var body: some View { accountOnboarding }
     @ScaledMetric(relativeTo: .body) private var signInScale = 1.0
 
@@ -659,7 +667,9 @@ private struct OnboardingAgentConnection: View {
             onboardingArtwork("screenpunk-lockup.png")
                 .resizable().scaledToFit().frame(maxWidth: 340)
                 .accessibilityLabel("Screenpunk")
-            Text("To start making your own screens on this device,\nsign in or create an account.")
+            SampleScreensButton(action: exploreSamples)
+                .disabled(model.accountOperationInProgress)
+            Text("To create your own screens, sign in or create an account.")
                 .font(.title3).foregroundStyle(secondaryText)
             VStack(spacing: 12) {
                 providerButton("Continue with Apple", provider: .apple)
@@ -705,6 +715,7 @@ private struct OnboardingAgentConnection: View {
             }
         }
         .background(Color(red: 21/255, green: 25/255, blue: 28/255).ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
     }
 
     private func onboardingArtwork(_ filename: String) -> Image {
@@ -761,57 +772,21 @@ private struct AgentPluginIdentity: Hashable {
 private struct OnboardingAgentPlugin: View {
     let openInstructions: () -> Void
 
-    private let title = "Install the agent plugin"
-    private let caption = "Connect Screenpunk to your agent to link this device."
+    private let title = "Connect an agent"
+    private let caption = "Use the Screenpunk plugin in ChatGPT to create and edit your own screens."
 
     var body: some View {
         CenteredOnboardingPage {
-            ViewThatFits(in: .vertical) {
-                VStack(spacing: 16) {
-                    OnboardingTypography.wordmark
-                    heading(OnboardingTypography.title)
-                    Text(caption).font(OnboardingTypography.caption).foregroundStyle(.secondary)
-                    VStack(spacing: 24) {
-                        chatGPTButton
-                        grokbotButton
-                    }
-                    .padding(.top, 16)
-                }
-                VStack(spacing: 8) {
-                    heading(OnboardingTypography.compactTitle)
-                    Text(caption).font(OnboardingTypography.caption).foregroundStyle(.secondary)
-                    VStack(spacing: 16) {
-                        chatGPTButton
-                        grokbotButton
-                    }
-                    .padding(.top, 8)
-                }
-                VStack(spacing: 6) {
-                    heading(OnboardingTypography.condensedTitle)
-                    VStack(spacing: 8) {
-                        chatGPTButton
-                        grokbotButton
-                    }
-                }
+            VStack(spacing: 16) {
+                OnboardingTypography.wordmark
+                Text(title).font(OnboardingTypography.title).accessibilityAddTraits(.isHeader)
+                Text(caption).font(OnboardingTypography.caption).foregroundStyle(.secondary)
+                Button("ChatGPT instructions", action: openInstructions)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
             .multilineTextAlignment(.center)
         }
-
-    }
-
-    private func heading(_ font: Font) -> some View {
-        Text(title).font(font).accessibilityAddTraits(.isHeader)
-    }
-
-    private var chatGPTButton: some View {
-        Button("ChatGPT instructions", action: openInstructions)
-            .buttonStyle(.borderedProminent)
-    }
-
-    private var grokbotButton: some View {
-        Button("Grokbot — Coming soon") {}
-            .buttonStyle(.bordered)
-            .disabled(true)
     }
 }
 

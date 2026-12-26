@@ -20,6 +20,16 @@ public struct PackageAssetStore: Sendable, Equatable {
         self.assets = assets
     }
 
+    /// Load a validated text package without installing a revision in a user's library.
+    public init(files: [AuthoringScreenFile]) throws {
+        assets = [:]
+        for file in files {
+            let path = try Self.hostRelativePath(file.path)
+            guard assets[path] == nil else { throw PackageAssetError.denied }
+            assets[path] = PackageAsset(path: path, data: Data(file.content.utf8), mime: Self.mime(for: path))
+        }
+    }
+
     public static func mime(for path: String) -> String {
         let path = path.lowercased()
         if path.hasSuffix(".wav") { return "audio/wav" }

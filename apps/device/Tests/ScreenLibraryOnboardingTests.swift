@@ -8,6 +8,32 @@ final class ScreenLibraryOnboardingTests: XCTestCase {
         FileManager.default.temporaryDirectory.appendingPathComponent("screenpunk-onboarding-" + UUID().uuidString)
     }
 
+    @MainActor func testBundledSamplesWorkWithoutAnAccountOrAgentAndLeaveOnboardingIntact() throws {
+        let root = directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScreenLibrary(accountID: "local", rootDirectory: root, onboardNewLibrary: true)
+        try library.installStarterScreensIfNeeded(StarterScreens.templates())
+        try library.install(.init(title: "Private", files: [.init(path: "index.html", content: "Private edit")]),
+                            requestID: "edit", replacing: "starter-nasa", selectInstalled: false)
+        let revisions = library.state.screens.map(\.revision)
+        let weather = try StarterScreens.Sample(.weather)
+        let nasa = try StarterScreens.Sample(.nasa)
+        XCTAssertEqual(weather.origins, ["https://api.weather.gov", "https://basemap.nationalmap.gov", "https://mapservices.weather.noaa.gov"])
+        XCTAssertEqual(nasa.origins, ["https://images-assets.nasa.gov", "https://www.nasa.gov"])
+        for sample in [weather, nasa] {
+            let html = try XCTUnwrap(sample.store.assets["index.html"])
+            XCTAssertEqual(html.mime, "text/html")
+            XCTAssertFalse(String(decoding: html.data, as: UTF8.self).contains("Private edit"))
+            XCTAssertEqual(sample.store.assets["app.js"]?.mime, "text/javascript")
+            let session = try PublicReadSession(provisioning: sample.sources)
+            session.cancel()
+        }
+        XCTAssertTrue(library.needsAgentSetup)
+        XCTAssertNil(library.selectedForPresentation(hasCloudSession: false, localAgent: nil))
+        XCTAssertEqual(library.state.screens.map(\.revision), revisions)
+        XCTAssertTrue(library.instructionsSelected)
+    }
+
     @MainActor func testGallerySettingsSurviveReopenAndStayWithInstalledScreen() throws {
         let root = directory()
         defer { try? FileManager.default.removeItem(at: root) }

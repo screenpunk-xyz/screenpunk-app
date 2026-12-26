@@ -95,18 +95,49 @@ final class DeviceBillingWireTests: XCTestCase {
     }
 
     private let bundleID = "xyz.screenpunk.ios"
+    private let apiOrigin = "https://api.screenpunk.xyz"
+
+    @MainActor func testLiveCheckoutRequiresProductionAppWalletAndOrigin() async {
+        for (environment, bundle, origin, expected) in [
+            (AppStore.Environment.production, bundleID, apiOrigin, DeviceCheckout.Outcome.allowed),
+            (.sandbox, bundleID, apiOrigin, .environmentMismatch),
+            (.production, "xyz.other", apiOrigin, .environmentMismatch),
+            (.production, bundleID, "https://staging.screenpunk.xyz", .environmentMismatch),
+            (.xcode, bundleID, apiOrigin, .xcode)
+        ] {
+            let result = await DeviceCheckout.check(
+                installedBundleID: bundle, realm: .live, origin: origin,
+                loadApp: { .verified(environment: environment, bundleID: bundle) },
+                refreshApp: { XCTFail("Unexpected refresh"); return .unverified },
+                syncStore: { XCTFail("Unexpected sync") }, sessionIsCurrent: { true })
+            XCTAssertEqual(result, expected)
+        }
+    }
+
+    func testWalletRealmRequiresExplicitLiveValue() throws {
+        let decoder = JSONDecoder()
+        func realm(_ extra: String) throws -> DeviceBillingRealm? {
+            let json = #"{"schema_version":1,"availability":"unavailable","sales_enabled":false,"verification_available":false\#(extra)}"#
+            return try decoder.decode(DeviceBillingStatusResponse.self, from: Data(json.utf8)).wallet_realm
+        }
+        XCTAssertNil(try realm(""))
+        XCTAssertEqual(try realm(#","wallet_realm":"live""#), .live)
+        XCTAssertEqual(try realm(#","wallet_realm":"test""#), .test)
+        XCTAssertThrowsError(try realm(#","wallet_realm":"unknown""#))
+    }
+
     private struct AppUnavailable: Error {}
 
-    @MainActor func testTestCheckoutChecksVerifiedEvidenceWithoutRefresh() async {
-        let cases: [(DeviceTestCheckout.Evidence, DeviceTestCheckout.Outcome)] = [
+    @MainActor func testCheckoutChecksVerifiedEvidenceWithoutRefresh() async {
+        let cases: [(DeviceCheckout.Evidence, DeviceCheckout.Outcome)] = [
             (.verified(environment: .sandbox, bundleID: bundleID), .allowed),
-            (.verified(environment: .production, bundleID: bundleID), .production),
+            (.verified(environment: .production, bundleID: bundleID), .environmentMismatch),
             (.verified(environment: .xcode, bundleID: bundleID), .xcode),
             (.verified(environment: .sandbox, bundleID: "xyz.other"), .bundleMismatch),
         ]
         for (evidence, expected) in cases {
-            let outcome = await DeviceTestCheckout.check(
-                installedBundleID: bundleID, loadApp: { evidence },
+            let outcome = await DeviceCheckout.check(
+                installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { evidence },
                 refreshApp: { XCTFail("A verified transaction must not be refreshed"); return .unverified },
                 syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
             )
@@ -114,10 +145,10 @@ final class DeviceBillingWireTests: XCTestCase {
         }
     }
 
-    @MainActor func testTestCheckoutRefreshesOnceAfterRetrievalFailureOrUnverifiedEvidence() async {
-        let cases: [(DeviceTestCheckout.Evidence, DeviceTestCheckout.Outcome)] = [
+    @MainActor func testCheckoutRefreshesOnceAfterRetrievalFailureOrUnverifiedEvidence() async {
+        let cases: [(DeviceCheckout.Evidence, DeviceCheckout.Outcome)] = [
             (.verified(environment: .sandbox, bundleID: bundleID), .allowedAfterRefresh),
-            (.verified(environment: .production, bundleID: bundleID), .production),
+            (.verified(environment: .production, bundleID: bundleID), .environmentMismatch),
             (.verified(environment: .xcode, bundleID: bundleID), .xcode),
             (.verified(environment: .sandbox, bundleID: "xyz.other"), .bundleMismatch),
             (.unverified, .unverified),
@@ -125,8 +156,8 @@ final class DeviceBillingWireTests: XCTestCase {
         for sharedWasUnavailable in [true, false] {
             for (evidence, expected) in cases {
                 var refreshes = 0
-                let outcome = await DeviceTestCheckout.check(
-                    installedBundleID: bundleID,
+                let outcome = await DeviceCheckout.check(
+                    installedBundleID: bundleID, realm: .test, origin: apiOrigin,
                     loadApp: {
                         if sharedWasUnavailable { throw AppUnavailable() }
                         return .unverified
@@ -138,8 +169,8 @@ final class DeviceBillingWireTests: XCTestCase {
             }
         }
         var refreshes = 0
-        let failure = await DeviceTestCheckout.check(
-            installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
+        let failure = await DeviceCheckout.check(
+            installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { throw AppUnavailable() },
             refreshApp: { refreshes += 1; throw AppUnavailable() }, syncStore: { throw AppUnavailable() }, sessionIsCurrent: { true }
         )
         XCTAssertEqual(failure, .refreshFailed)
@@ -147,17 +178,17 @@ final class DeviceBillingWireTests: XCTestCase {
     }
 
     @MainActor func testCheckoutRequiresFreshSignedSandboxEvidenceAfterSync() async {
-        let cases: [(DeviceTestCheckout.Evidence, DeviceTestCheckout.Outcome)] = [
+        let cases: [(DeviceCheckout.Evidence, DeviceCheckout.Outcome)] = [
             (.verified(environment: .sandbox, bundleID: bundleID), .allowedAfterSync),
             (.verified(environment: .sandbox, bundleID: "xyz.other"), .bundleMismatch),
-            (.verified(environment: .production, bundleID: bundleID), .production),
+            (.verified(environment: .production, bundleID: bundleID), .environmentMismatch),
             (.verified(environment: .xcode, bundleID: bundleID), .xcode),
             (.unverified, .unverified),
         ]
         for (evidence, expected) in cases {
             var steps: [String] = []
-            let result = await DeviceTestCheckout.check(
-                installedBundleID: bundleID,
+            let result = await DeviceCheckout.check(
+                installedBundleID: bundleID, realm: .test, origin: apiOrigin,
                 loadApp: {
                     steps.append("read")
                     if steps.count == 1 { throw AppUnavailable() }
@@ -172,12 +203,12 @@ final class DeviceBillingWireTests: XCTestCase {
     }
 
     @MainActor func testCheckoutStopsOnSyncCancellationStaleSessionOrFailedRead() async {
-        for expected in [DeviceTestCheckout.Outcome.cancelled, .staleSession, .refreshFailed] {
+        for expected in [DeviceCheckout.Outcome.cancelled, .staleSession, .refreshFailed] {
             var current = true
             var reads = 0
             var syncs = 0
-            let result = await DeviceTestCheckout.check(
-                installedBundleID: bundleID,
+            let result = await DeviceCheckout.check(
+                installedBundleID: bundleID, realm: .test, origin: apiOrigin,
                 loadApp: { reads += 1; throw AppUnavailable() },
                 refreshApp: { throw AppUnavailable() },
                 syncStore: {
@@ -192,7 +223,7 @@ final class DeviceBillingWireTests: XCTestCase {
         }
     }
 
-    @MainActor func testTestCheckoutCancelsWithoutRetryingOrAcceptingLateSuccess() async {
+    @MainActor func testCheckoutCancelsWithoutRetryingOrAcceptingLateSuccess() async {
         let errors: [Error] = [
             StoreKitError.userCancelled,
             StoreKitError.systemError(CancellationError()),
@@ -200,23 +231,23 @@ final class DeviceBillingWireTests: XCTestCase {
             SKError(.paymentCancelled),
         ]
         for error in errors {
-            let outcome = await DeviceTestCheckout.check(
-                installedBundleID: bundleID, loadApp: { throw error },
+            let outcome = await DeviceCheckout.check(
+                installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { throw error },
                 refreshApp: { XCTFail("A cancelled retrieval must not be refreshed"); return .unverified },
                 syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
             )
             XCTAssertEqual(outcome, .cancelled)
         }
 
-        let cancelledRefresh = await DeviceTestCheckout.check(
-            installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
+        let cancelledRefresh = await DeviceCheckout.check(
+            installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { throw AppUnavailable() },
             refreshApp: { throw StoreKitError.userCancelled }, syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { true }
         )
         XCTAssertEqual(cancelledRefresh, .cancelled)
 
         let cancelledTask = await Task { @MainActor in
-            await DeviceTestCheckout.check(
-                installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
+            await DeviceCheckout.check(
+                installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { throw AppUnavailable() },
                 refreshApp: {
                     await Task.yield()
                     withUnsafeCurrentTask { $0?.cancel() }
@@ -228,10 +259,10 @@ final class DeviceBillingWireTests: XCTestCase {
         XCTAssertEqual(cancelledTask, .cancelled)
     }
 
-    @MainActor func testTestCheckoutFencesSessionBeforeAndAfterRefresh() async {
+    @MainActor func testCheckoutFencesSessionBeforeAndAfterRefresh() async {
         var currentSession = true
-        let staleLoad = await DeviceTestCheckout.check(
-            installedBundleID: bundleID,
+        let staleLoad = await DeviceCheckout.check(
+            installedBundleID: bundleID, realm: .test, origin: apiOrigin,
             loadApp: { await Task.yield(); currentSession = false; throw AppUnavailable() },
             refreshApp: { XCTFail("A stale checkout must not prompt"); return .unverified },
             syncStore: { XCTFail("Unexpected App Store sync") }, sessionIsCurrent: { currentSession }
@@ -239,8 +270,8 @@ final class DeviceBillingWireTests: XCTestCase {
         XCTAssertEqual(staleLoad, .staleSession)
 
         currentSession = true
-        let staleRefresh = await DeviceTestCheckout.check(
-            installedBundleID: bundleID, loadApp: { throw AppUnavailable() },
+        let staleRefresh = await DeviceCheckout.check(
+            installedBundleID: bundleID, realm: .test, origin: apiOrigin, loadApp: { throw AppUnavailable() },
             refreshApp: {
                 await Task.yield()
                 currentSession = false
